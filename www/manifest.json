@@ -1,0 +1,26 @@
+{
+  "name": "RedeRisco - Conectar para Prevenir",
+  "short_name": "RedeRisco",
+  "description": "Plataforma colaborativa de mapeamento participativo e governança de riscos socioambientais (GEOTEC / PPGEO / UFPE).",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#ffffff",
+  "theme_color": "#e67e22",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "logo-rederisco.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "logo-rederisco.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

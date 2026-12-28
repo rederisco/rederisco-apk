@@ -8,6 +8,7 @@
  */
 
 const SHEET_NAME = "Ocorrencias";
+const CONFIRMATIONS_SHEET_NAME = "Confirmacoes";
 const DRIVE_FOLDER_ID = "COLE_AQUI_O_ID_DA_PASTA_DO_GOOGLE_DRIVE";
 const DEFAULT_FOLDER_NAME = "RedeRisco_Fotos";
 const ALERTA_EMAIL = "COLE_AQUI_SEU_EMAIL@EXEMPLO.COM";
@@ -34,19 +35,31 @@ const HEADERS = [
   "precisao",
   "geo_status",
   "foto_url",
-  "foto_id"
+  "foto_id",
+  "Device_ID",
+  "Device_Type"
+];
+
+const CONFIRMATION_HEADERS = [
+  "Timestamp",
+  "Comunidade",
+  "Ponto_ID",
+  "Device_ID",
+  "Device_Type"
 ];
 
 /**
- * Retorna todos os pontos registrados na planilha em formato JSON.
+ * Retorna todos os pontos registrados na planilha e a contagem agregada
+ * de confirmações comunitárias por Ponto_ID em formato JSON.
  */
 function doGet() {
   try {
     const sheet = getOrCreateSheet_();
     const values = sheet.getDataRange().getValues();
+    const confirmCounts = getConfirmationCountsMap_();
 
     if (values.length <= 1) {
-      return jsonResponse_({ status: "ok", data: [] });
+      return jsonResponse_({ status: "ok", data: [], confirmacoes: confirmCounts });
     }
 
     const headers = values[0];
@@ -62,10 +75,12 @@ function doGet() {
       for (let col = 0; col < headers.length; col++) {
         item[headers[col]] = row[col];
       }
+      const pointId = String(item.id || "");
+      item.confirmacoes = pointId && confirmCounts[pointId] ? confirmCounts[pointId] : 0;
       points.push(item);
     }
 
-    return jsonResponse_({ status: "ok", data: points });
+    return jsonResponse_({ status: "ok", data: points, confirmacoes: confirmCounts });
   } catch (err) {
     return jsonResponse_({ status: "error", message: String(err) });
   }
@@ -83,10 +98,18 @@ function doPost(e) {
     }
 
     const data = JSON.parse(e.postData.contents);
+
+    // Ação de Validação Comunitária ("Eu confirmo")
+    if (data.action === "confirmar") {
+      return handleCommunityConfirmation_(data);
+    }
+
     const categoria = String(data.categoria || "Outro").trim();
     const alturaAgua = String(data.altura_agua || "").trim();
     const endereco = String(data.endereco || "").trim();
     const descricao = String(data.descricao || "").trim();
+    const deviceId = String(data.device_id || "").trim();
+    const deviceType = String(data.device_type || "").trim();
     const precisao =
       data.precisao !== undefined && data.precisao !== null && data.precisao !== ""
         ? Number(data.precisao)
@@ -156,7 +179,9 @@ function doPost(e) {
       precisao,
       geoStatus,
       fotoUrl,
-      fotoId
+      fotoId,
+      deviceId,
+      deviceType
     ]);
 
     const alertaDisparado = checkAndSendVolumeAlert_(sheet);
@@ -495,6 +520,108 @@ function checkAndSendVolumeAlert_(sheet) {
     Logger.log("Erro ao enviar alerta por e-mail: " + String(mailErr));
     return false;
   }
+}
+
+// ============================================================================
+// VALIDAÇÃO COMUNITÁRIA ("EU CONFIRMO") NA ABA "Confirmacoes"
+// ============================================================================
+function getOrCreateConfirmationsSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) {
+    throw new Error("Vincule este Apps Script a uma planilha do Google Sheets.");
+  }
+
+  let sheet = ss.getSheetByName(CONFIRMATIONS_SHEET_NAME);
+  if (!sheet) {
+    sheet = ss.insertSheet(CONFIRMATIONS_SHEET_NAME);
+  }
+
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(CONFIRMATION_HEADERS);
+    sheet.getRange(1, 1, 1, CONFIRMATION_HEADERS.length).setFontWeight("bold");
+  }
+
+  return sheet;
+}
+
+function getConfirmationCountsMap_() {
+  const counts = {};
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) return counts;
+    const sheet = ss.getSheetByName(CONFIRMATIONS_SHEET_NAME);
+    if (!sheet || sheet.getLastRow() <= 1) return counts;
+
+    const values = sheet.getDataRange().getValues();
+    const headers = values[0];
+    const idxPonto = headers.indexOf("Ponto_ID");
+    const idxDevice = headers.indexOf("Device_ID");
+    if (idxPonto < 0) return counts;
+
+    const uniquePairs = {};
+    for (let i = 1; i < values.length; i++) {
+      const pontoId = String(values[i][idxPonto] || "").trim();
+      const deviceId = idxDevice >= 0 ? String(values[i][idxDevice] || "").trim() : "row_" + i;
+      if (!pontoId) continue;
+
+      const pairKey = pontoId + "::" + deviceId;
+      if (uniquePairs[pairKey]) continue;
+      uniquePairs[pairKey] = true;
+
+      counts[pontoId] = (counts[pontoId] || 0) + 1;
+    }
+  } catch (err) {
+    Logger.log("Erro ao contar confirmações: " + String(err));
+  }
+  return counts;
+}
+
+function handleCommunityConfirmation_(data) {
+  const pontoId = String(data.ponto_id || "").trim();
+  const comunidade = String(data.comunidade || "").trim();
+  const deviceId = String(data.device_id || "").trim();
+  const deviceType = String(data.device_type || "").trim();
+  const timestamp = data.timestamp || new Date().toISOString();
+
+  if (!pontoId || !deviceId) {
+    throw new Error("ponto_id e device_id são obrigatórios para confirmar.");
+  }
+
+  const sheet = getOrCreateConfirmationsSheet_();
+  const values = sheet.getDataRange().getValues();
+  const headers = values[0];
+  const idxPonto = headers.indexOf("Ponto_ID");
+  const idxDevice = headers.indexOf("Device_ID");
+
+  let alreadyConfirmed = false;
+  let currentCount = 0;
+  const seenDevices = {};
+
+  for (let i = 1; i < values.length; i++) {
+    const rowPonto = idxPonto >= 0 ? String(values[i][idxPonto] || "").trim() : "";
+    const rowDevice = idxDevice >= 0 ? String(values[i][idxDevice] || "").trim() : "";
+    if (rowPonto === pontoId) {
+      if (rowDevice && !seenDevices[rowDevice]) {
+        seenDevices[rowDevice] = true;
+        currentCount += 1;
+      }
+      if (rowDevice === deviceId) {
+        alreadyConfirmed = true;
+      }
+    }
+  }
+
+  if (!alreadyConfirmed) {
+    sheet.appendRow([timestamp, comunidade, pontoId, deviceId, deviceType]);
+    currentCount += 1;
+  }
+
+  return jsonResponse_({
+    status: "ok",
+    ponto_id: pontoId,
+    duplicated: alreadyConfirmed,
+    total_confirmacoes: currentCount
+  });
 }
 
 // ============================================================================

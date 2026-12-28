@@ -947,8 +947,29 @@ body {
   position: relative;
   width: 34px;
   height: 44px;
+  transform-origin: 50% 100%;
   filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.35));
   transition: transform 0.14s var(--ease-fluid);
+}
+
+.teardrop-pin-sprout {
+  opacity: 0;
+  animation: pinSprout 0.44s var(--ease-fluid) both;
+}
+
+@keyframes pinSprout {
+  0% {
+    opacity: 0;
+    transform: translateY(7px) scale(0.2);
+  }
+  62% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.1);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .teardrop-pin:hover {
@@ -1721,6 +1742,156 @@ textarea:focus {
   background: #fff7ed;
   color: #9a3412;
   border: 1px solid #fed7aa;
+}
+
+/* ============================================================================
+   BANNER PWA "INSTALAR APP" E MINI-MODAL iOS
+   ============================================================================ */
+.pwa-install-pill {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(86px + env(safe-area-inset-bottom, 0px));
+  z-index: 465;
+  background: rgba(15, 23, 42, 0.88);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.25);
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 5px 3px 4px;
+  gap: 2px;
+  animation: popMenuIn 0.32s var(--ease-fluid);
+}
+
+.pwa-install-action {
+  border: none;
+  background: linear-gradient(135deg, #e67e22, #d35400);
+  color: #ffffff;
+  font-size: 0.77rem;
+  font-weight: 700;
+  padding: 6px 12px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.12s var(--ease-fluid), filter 0.15s ease;
+}
+
+.pwa-install-action:active {
+  transform: scale(0.95);
+}
+
+.pwa-dismiss-btn {
+  border: none;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 1.15rem;
+  line-height: 1;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.pwa-dismiss-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.ios-install-sheet {
+  max-width: 400px;
+}
+
+.ios-steps-list {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ios-steps-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 0.9rem;
+  line-height: 1.45;
+  color: #334155;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.ios-step-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.btn-block {
+  width: 100%;
+}
+
+/* Barra de Validação Comunitária ("Eu confirmo") dentro do popup */
+.popup-confirm-bar {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.btn-confirm-point {
+  width: 100%;
+  border: 1px solid rgba(230, 126, 34, 0.4);
+  background: #fff7ed;
+  color: #c2410c;
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease, transform 0.14s var(--ease-fluid);
+}
+
+.btn-confirm-point:hover:not(:disabled) {
+  background: #ffedd5;
+  border-color: var(--accent);
+}
+
+.btn-confirm-point:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.btn-confirm-point.confirmed {
+  background: #dcfce7;
+  border-color: #86efac;
+  color: #166534;
+  cursor: default;
 }
 
 /* Popups do Leaflet */

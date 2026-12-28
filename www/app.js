@@ -6,6 +6,11 @@ const HEXACLIMA_URL = "https://hexacloud.com.br/dashboard/?session=GEOTEC";
 
 const HIGH_ACTIVITY_THRESHOLD_24H = 5;
 const WELCOME_SESSION_KEY = "rederisco_welcome_seen";
+const DEVICE_ID_STORAGE_KEY = "rederisco_device_id";
+const DEVICE_FIRST_VISIT_KEY = "rederisco_first_visit";
+const DEVICE_TYPE_STORAGE_KEY = "rederisco_device_type";
+const CONFIRMATIONS_STORAGE_KEY = "rederisco_confirmacoes";
+const PWA_DISMISSED_SESSION_KEY = "rederisco_pwa_dismissed";
 
 // Configuração Multi-Comunidade (3 comunidades preservadas na barra inferior)
 const COMMUNITIES = {
@@ -89,6 +94,11 @@ const kmlGeoJsonCache = {};
 const localDatasetCache = {};
 let pendingRenderAfterMove = null;
 
+// Identificação silenciosa (Nível 1), confirmações comunitárias e PWA
+let deviceIdentity = null;
+let serverConfirmationCounts = {};
+let deferredPwaPrompt = null;
+
 // Estado do Modo Posicionar Pino
 let isPinModeActive = false;
 let draftPinMarker = null;
@@ -98,6 +108,8 @@ let selectedPinCoords = null;
 // INICIALIZAÇÃO
 // ============================================================================
 document.addEventListener("DOMContentLoaded", () => {
+  deviceIdentity = getOrCreateDeviceIdentity();
+  initPwaSupport();
   initWelcomeModal();
   initNavigation();
   initHexaClimaOverlay();
@@ -108,10 +120,325 @@ document.addEventListener("DOMContentLoaded", () => {
   initActivityBanner();
   initPinPlacementMode();
   initRegisterModal();
+  initPopupConfirmationDelegation();
 
   // Ativa a comunidade inicial sem flyTo brusco na primeira carga
   activateCommunity(activeCommunityId, { silentToast: true, animateCamera: false });
 });
+
+// ============================================================================
+// IDENTIFICAÇÃO SILENCIOSA POR APARELHO (NÍVEL 1 - ZERO ATRITO)
+// ============================================================================
+function detectDeviceType() {
+  const ua = navigator.userAgent || "";
+  if (/android/i.test(ua)) return "Android";
+  if (/iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) {
+    return "iOS";
+  }
+  return "Desktop";
+}
+
+function generateRandomDeviceId() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let suffix = "";
+  for (let i = 0; i < 6; i++) {
+    suffix += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return "USR-" + suffix;
+}
+
+function getOrCreateDeviceIdentity() {
+  const deviceType = detectDeviceType();
+  try {
+    let deviceId = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    let firstVisit = localStorage.getItem(DEVICE_FIRST_VISIT_KEY);
+
+    if (!deviceId || !/^USR-[A-Z0-9]{6}$/.test(deviceId)) {
+      deviceId = generateRandomDeviceId();
+      localStorage.setItem(DEVICE_ID_STORAGE_KEY, deviceId);
+    }
+
+    if (!firstVisit) {
+      firstVisit = new Date().toISOString();
+      localStorage.setItem(DEVICE_FIRST_VISIT_KEY, firstVisit);
+    }
+
+    localStorage.setItem(DEVICE_TYPE_STORAGE_KEY, deviceType);
+
+    return {
+      device_id: deviceId,
+      device_type: deviceType,
+      first_visit: firstVisit
+    };
+  } catch (_) {
+    return {
+      device_id: generateRandomDeviceId(),
+      device_type: deviceType,
+      first_visit: new Date().toISOString()
+    };
+  }
+}
+
+// ============================================================================
+// PWA ("INSTALAR APP" NO ANDROID/CHROME E IPHONE/SAFARI) + SERVICE WORKER
+// ============================================================================
+function isCapacitorNativeApp() {
+  return Boolean(
+    window.Capacitor &&
+      typeof window.Capacitor.isNativePlatform === "function" &&
+      window.Capacitor.isNativePlatform()
+  );
+}
+
+function isStandalonePwa() {
+  return (
+    window.matchMedia?.("(display-mode: standalone)")?.matches ||
+    window.navigator.standalone === true
+  );
+}
+
+function isIosSafariBrowser() {
+  const ua = navigator.userAgent || "";
+  const isIos =
+    /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isSafari = /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS/i.test(ua);
+  return isIos && isSafari;
+}
+
+function initPwaSupport() {
+  const banner = document.getElementById("pwa-install-banner");
+  const installBtn = document.getElementById("btn-pwa-install");
+  const dismissBtn = document.getElementById("btn-pwa-dismiss");
+  const iosModal = document.getElementById("ios-install-modal");
+  const closeIosBtn = document.getElementById("btn-close-ios-modal");
+  const okIosBtn = document.getElementById("btn-ok-ios-modal");
+
+  // Registra o Service Worker leve apenas na versão web (não no app nativo Capacitor)
+  if ("serviceWorker" in navigator && !isCapacitorNativeApp()) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("./sw.js").catch(() => {
+        // Ignora silenciosamente se não suportado no contexto atual
+      });
+    });
+  }
+
+  if (!banner || !installBtn) return;
+  if (isCapacitorNativeApp() || isStandalonePwa()) return;
+
+  const isDismissed = () => {
+    try {
+      return sessionStorage.getItem(PWA_DISMISSED_SESSION_KEY) === "1";
+    } catch (_) {
+      return false;
+    }
+  };
+
+  const showInstallBanner = () => {
+    if (!isDismissed() && !isStandalonePwa() && !isCapacitorNativeApp() && !isPinModeActive) {
+      banner.classList.remove("hidden");
+    }
+  };
+
+  // Android / Chrome / Edge: captura o prompt nativo de instalação
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredPwaPrompt = e;
+    showInstallBanner();
+  });
+
+  window.addEventListener("appinstalled", () => {
+    deferredPwaPrompt = null;
+    banner.classList.add("hidden");
+    showToast("RedeRisco instalado na tela inicial!", false, 2600);
+  });
+
+  // iPhone / iPad no Safari: exibe o botão para abrir as instruções de 2 passos
+  if (isIosSafariBrowser()) {
+    showInstallBanner();
+  }
+
+  installBtn.addEventListener("click", async () => {
+    if (deferredPwaPrompt) {
+      deferredPwaPrompt.prompt();
+      try {
+        const choice = await deferredPwaPrompt.userChoice;
+        if (choice && choice.outcome === "accepted") {
+          banner.classList.add("hidden");
+        }
+      } catch (_) {}
+      deferredPwaPrompt = null;
+      return;
+    }
+
+    if (iosModal) {
+      iosModal.classList.remove("hidden");
+    }
+  });
+
+  dismissBtn?.addEventListener("click", () => {
+    banner.classList.add("hidden");
+    try {
+      sessionStorage.setItem(PWA_DISMISSED_SESSION_KEY, "1");
+    } catch (_) {}
+  });
+
+  const closeIosModal = () => iosModal?.classList.add("hidden");
+  closeIosBtn?.addEventListener("click", closeIosModal);
+  okIosBtn?.addEventListener("click", closeIosModal);
+  iosModal?.addEventListener("click", (e) => {
+    if (e.target === iosModal) closeIosModal();
+  });
+}
+
+// ============================================================================
+// VALIDAÇÃO COMUNITÁRIA ("EU CONFIRMO" / +1 POR PONTO)
+// ============================================================================
+function getLocalConfirmationsMap() {
+  try {
+    const raw = localStorage.getItem(CONFIRMATIONS_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveLocalConfirmationsMap(mapObj) {
+  try {
+    localStorage.setItem(CONFIRMATIONS_STORAGE_KEY, JSON.stringify(mapObj));
+  } catch (_) {}
+}
+
+function getPointUniqueId(point, lat, lng) {
+  if (point && point.id) return String(point.id);
+  return `${activeCommunityId}_${Number(lat).toFixed(5)}_${Number(lng).toFixed(5)}`;
+}
+
+function getPointConfirmationState(pointId, point) {
+  const localMap = getLocalConfirmationsMap();
+  const confirmedByMe = Boolean(localMap[pointId]);
+  const serverBase =
+    typeof serverConfirmationCounts[pointId] === "number"
+      ? serverConfirmationCounts[pointId]
+      : Number(point?.confirmacoes || 0);
+
+  // Se o usuário confirmou localmente e o servidor ainda não tem (ou modo local), soma +1 otimisticamente
+  const syncedToServer = Boolean(localMap[pointId]?.synced);
+  const count = serverBase + (confirmedByMe && !syncedToServer ? 1 : 0);
+
+  return { confirmedByMe, count: Math.max(confirmedByMe ? 1 : 0, count) };
+}
+
+function buildConfirmBarHtml(pointId, point) {
+  const state = getPointConfirmationState(pointId, point);
+  const safeId = escapeHtml(pointId);
+
+  if (state.confirmedByMe) {
+    return (
+      `<div class="popup-confirm-bar">` +
+      `<button type="button" class="btn-confirm-point confirmed" data-point-id="${safeId}" disabled>` +
+      `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>` +
+      `<span>Confirmado por você (${state.count})</span>` +
+      `</button>` +
+      `</div>`
+    );
+  }
+
+  return (
+    `<div class="popup-confirm-bar">` +
+    `<button type="button" class="btn-confirm-point" data-point-id="${safeId}">` +
+    `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>` +
+    `<span>Eu confirmo (${state.count})</span>` +
+    `</button>` +
+    `</div>`
+  );
+}
+
+function initPopupConfirmationDelegation() {
+  document.addEventListener("click", (event) => {
+    const btn = event.target.closest(".btn-confirm-point");
+    if (!btn || btn.disabled) return;
+    const pointId = btn.dataset.pointId;
+    if (!pointId) return;
+    handleConfirmPointClick(pointId, btn);
+  });
+}
+
+async function handleConfirmPointClick(pointId, buttonEl) {
+  const localMap = getLocalConfirmationsMap();
+  if (localMap[pointId]) return;
+
+  const point = allPoints.find((p) => String(p.id || "") === pointId) || null;
+  const comm = getActiveCommunity();
+  const identity = deviceIdentity || getOrCreateDeviceIdentity();
+  const nowIso = new Date().toISOString();
+
+  // Atualização otimista imediata no localStorage e na UI
+  localMap[pointId] = {
+    confirmed: true,
+    synced: false,
+    timestamp: nowIso,
+    comunidade: comm.name
+  };
+  saveLocalConfirmationsMap(localMap);
+
+  const newState = getPointConfirmationState(pointId, point);
+  buttonEl.disabled = true;
+  buttonEl.classList.add("confirmed");
+  const labelSpan = buttonEl.querySelector("span");
+  if (labelSpan) {
+    labelSpan.textContent = `Confirmado por você (${newState.count})`;
+  }
+
+  // Atualiza também o conteúdo do popup vinculado ao marcador para preservar ao fechar/reabrir
+  if (pointsLayerGroup) {
+    pointsLayerGroup.eachLayer((layer) => {
+      if (layer._pointId === pointId && layer._pointData && layer._pointRule) {
+        layer.setPopupContent(
+          buildPointPopup(layer._pointData, layer._pointRule, layer._pointLat, layer._pointLng)
+        );
+      }
+    });
+  }
+
+  showToast("Confirmação registrada! Obrigado por validar.", false, 2000);
+
+  // Envia para o Google Apps Script se APPS_SCRIPT_URL estiver configurada
+  if (isAppsScriptConfigured()) {
+    try {
+      const response = await fetch(APPS_SCRIPT_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "text/plain;charset=utf-8"
+        },
+        body: JSON.stringify({
+          action: "confirmar",
+          ponto_id: pointId,
+          comunidade: comm.name,
+          device_id: identity.device_id,
+          device_type: identity.device_type,
+          timestamp: nowIso
+        })
+      });
+
+      if (response.ok) {
+        const resJson = await response.json();
+        if (resJson && resJson.status === "ok") {
+          const updatedMap = getLocalConfirmationsMap();
+          if (updatedMap[pointId]) {
+            updatedMap[pointId].synced = true;
+            saveLocalConfirmationsMap(updatedMap);
+          }
+          if (typeof resJson.total_confirmacoes === "number") {
+            serverConfirmationCounts[pointId] = resJson.total_confirmacoes;
+          }
+        }
+      }
+    } catch (_) {
+      // Mantém confirmação salva localmente caso falhe a rede
+    }
+  }
+}
 
 function isAppsScriptConfigured() {
   return (
@@ -848,10 +1175,10 @@ function showToast(message, isError = false, durationMs = 2600) {
 // ============================================================================
 // PINOS ESTILO GOTA CONECTADOS AO MOTOR DE FORMAT RULES
 // ============================================================================
-function getPinIconForRule(rule, isDraft = false) {
+function getPinIconForRule(rule, isDraft = false, sproutDelayMs = 0) {
   const width = isDraft ? 42 : 34;
   const height = isDraft ? 54 : 44;
-  const html = window.FormatRules.createTeardropPinHtml(rule, isDraft);
+  const html = window.FormatRules.createTeardropPinHtml(rule, isDraft, sproutDelayMs);
 
   return L.divIcon({
     className: "teardrop-pin-wrapper",
@@ -897,6 +1224,7 @@ function enterPinMode() {
 
   document.getElementById("btn-start-pin-mode")?.classList.add("hidden");
   document.getElementById("bottomleft-stack")?.classList.add("hidden");
+  document.getElementById("pwa-install-banner")?.classList.add("hidden");
   document.getElementById("btn-locate-me").style.bottom = "calc(184px + env(safe-area-inset-bottom, 0px))";
   document.getElementById("pin-mode-bar")?.classList.remove("hidden");
 
@@ -961,6 +1289,10 @@ async function loadRiskPoints({ silentIfUnconfigured = false, deferRender = fals
     const payload = await response.json();
     const list = Array.isArray(payload) ? payload : payload.data || payload.points || [];
 
+    if (payload && payload.confirmacoes && typeof payload.confirmacoes === "object") {
+      serverConfirmationCounts = Object.assign({}, serverConfirmationCounts, payload.confirmacoes);
+    }
+
     if (isLocalMode) {
       localDatasetCache[comm.id] = list;
     }
@@ -993,6 +1325,7 @@ function renderRiskPoints() {
   pointsLayerGroup.clearLayers();
 
   const coordBuckets = {};
+  let renderedIndex = 0;
 
   allPoints.forEach((point) => {
     const lat = parseFloat(point.latitude);
@@ -1018,11 +1351,29 @@ function renderRiskPoints() {
       displayLng = lng + Math.cos(angle) * radiusDeg;
     }
 
+    // Atraso suave escalonado (efeito onda rápida ~0.32s) para os pinos brotarem no mapa
+    const delayMs = (renderedIndex % 16) * 20;
+    renderedIndex += 1;
+
+    const pointId = getPointUniqueId(point, lat, lng);
     const marker = L.marker([displayLat, displayLng], {
-      icon: getPinIconForRule(rule, false)
+      icon: getPinIconForRule(rule, false, delayMs)
     });
 
-    marker.bindPopup(buildPointPopup(point, rule, lat, lng));
+    marker._pointId = pointId;
+    marker._pointData = point;
+    marker._pointRule = rule;
+    marker._pointLat = lat;
+    marker._pointLng = lng;
+
+    const isMobileViewport = window.innerWidth <= 540;
+    marker.bindPopup(buildPointPopup(point, rule, lat, lng), {
+      maxWidth: isMobileViewport ? 272 : 300,
+      maxHeight: isMobileViewport ? 300 : 380,
+      autoPan: true,
+      autoPanPaddingTopLeft: L.point(14, isMobileViewport ? 118 : 92),
+      autoPanPaddingBottomRight: L.point(14, isMobileViewport ? 96 : 86)
+    });
     marker.addTo(pointsLayerGroup);
   });
 }
@@ -1124,6 +1475,9 @@ function buildPointPopup(point, rule, lat, lng) {
     html += `<img class="popup-photo" src="${escapeHtml(photo.thumbUrl)}" alt="Foto do local" loading="lazy" />`;
     html += "</a>";
   }
+
+  const pointId = getPointUniqueId(point, lat, lng);
+  html += buildConfirmBarHtml(pointId, point);
 
   html += "</div>";
   return html;
@@ -1516,6 +1870,7 @@ function initRegisterModal() {
     submitBtn.textContent = "Enviando...";
     showFormStatus("Enviando registro para a nuvem...", "info");
 
+    const identity = deviceIdentity || getOrCreateDeviceIdentity();
     const payload = {
       data_hora: new Date().toISOString(),
       comunidade: comm.name,
@@ -1526,6 +1881,8 @@ function initRegisterModal() {
       longitude,
       precisao: null,
       geo_status: "VALIDADO_MAPA",
+      device_id: identity.device_id,
+      device_type: identity.device_type,
       foto_base64: currentPhotoDataUrl || "",
       foto_nome: currentPhotoDataUrl ? `rederisco_${Date.now()}.jpg` : ""
     };

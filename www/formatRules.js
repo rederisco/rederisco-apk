@@ -510,15 +510,22 @@
     return DEFAULT_FALLBACK_RULE;
   }
 
-  function createTeardropPinHtml(rule, isDraft) {
+  function createTeardropPinHtml(rule, isDraft, sproutDelayMs) {
     const activeRule = rule || DEFAULT_FALLBACK_RULE;
     const width = isDraft ? 42 : 34;
     const height = isDraft ? 54 : 44;
+    const delayStyle =
+      !isDraft && typeof sproutDelayMs === "number"
+        ? ' style="animation-delay:' + sproutDelayMs + 'ms"'
+        : "";
+    const extraClass = isDraft ? "teardrop-pin-draft" : "teardrop-pin-sprout";
 
     return (
       '<div class="teardrop-pin ' +
-      (isDraft ? "teardrop-pin-draft" : "") +
-      '">' +
+      extraClass +
+      '"' +
+      delayStyle +
+      ">" +
       '<svg viewBox="0 0 24 32" width="' +
       width +
       '" height="' +
