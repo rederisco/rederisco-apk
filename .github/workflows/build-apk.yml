@@ -7,6 +7,9 @@ on:
       - master
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     name: Compilar APK Debug
@@ -55,3 +58,15 @@ jobs:
           name: rederisco.apk
           path: android/app/build/outputs/apk/debug/rederisco.apk
           if-no-files-found: error
+
+      - name: Publicar/Atualizar rederisco.apk na Release v1.0.0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v1.0.0 >/dev/null 2>&1; then
+            gh release upload v1.0.0 android/app/build/outputs/apk/debug/rederisco.apk --clobber
+          else
+            gh release create v1.0.0 android/app/build/outputs/apk/debug/rederisco.apk \
+              --title "RedeRisco v1.0.0 (APK Android)" \
+              --notes "APK Android do RedeRisco (GEOTEC / PPGEO / UFPE). Versão web: https://rederisco.github.io/rederisco-apk/"
+          fi
