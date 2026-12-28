@@ -83,15 +83,5 @@ jobs:
               -R "${{ github.repository }}" \
               --latest \
               --title "RedeRisco v5.0.0 (APK Android — Área do Pesquisador)" \
-              --notes "## RedeRisco v5.0.0 — Área do Pesquisador (Geoprocessamento + Polígonos + Exportação)
-
-Nova área restrita de geoprocessamento integrada ao Menu Principal em tela cheia.
-
-### Novidades em relação à v4.0.0
-- **Área do Pesquisador (acesso restrito):** localizada no final do Menu Principal, aceita o \`ADMIN_TOKEN\` existente e também múltiplas senhas nominais com validade na aba \`Pesquisadores\` da planilha (saudação personalizada \`Olá, Nome!\` e registro de todas as ações no \`AuditLog\` visível no Dashboard Privado).
-- **Sobreposição de Camadas Espaciais:** suporte direto a **Shapefile (\`.zip\`)**, **KML**, **KMZ** e **GeoJSON** com controle individual de cor, opacidade, visibilidade e zoom.
-- **Criação Interativa de Polígonos:** desenho direto no mapa com cálculo geodésico automático de área (\`m²\`/\`ha\`/\`km²\`) e perímetro (\`m\`/\`km\`).
-- **Exportação Cartográfica Completa:** geração de mapas em **JPEG**, **PNG (HD)** e **PDF** (com moldura, título, norte e legenda), além de exportação dos dados vetoriais combinados em **GeoJSON** e **KML** para QGIS e Google Earth.
-
-**Versão web / PWA:** https://rederisco.github.io/rederisco-apk/"
+              --notes "RedeRisco v5.0.0 — Área do Pesquisador (login nominal com ADMIN_TOKEN ou aba Pesquisadores, sobreposição de Shapefile .zip, KML/KMZ e GeoJSON, criação de polígonos com cálculo de área/perímetro e exportação em JPEG, PNG, PDF, GeoJSON e KML). Versão web: https://rederisco.github.io/rederisco-apk/"
           fi
