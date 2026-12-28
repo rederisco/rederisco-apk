@@ -3255,6 +3255,184 @@ textarea:focus {
   line-height: 1.45;
 }
 
+/* ============================================================================
+   LAYOUT 3 COLUNAS ESTILO QGIS (PAINEL ESQUERDO DE LAYERS + MAPA + TOOLBOX)
+   ============================================================================ */
+.researcher-qgis-layout {
+  grid-template-columns: 280px 1fr 315px;
+}
+
+.researcher-layers-dock {
+  background: #0d172a;
+  border-right: 1px solid rgba(148, 163, 184, 0.2);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.res-dock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.res-dock-head h3 {
+  margin: 0;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #f8fafc;
+}
+
+.res-dock-sub {
+  font-size: 0.68rem;
+  color: #94a3b8;
+}
+
+.res-qgis-tree .res-layer-item {
+  cursor: grab;
+  transition: border-color 0.15s ease, transform 0.12s ease;
+}
+
+.res-qgis-tree .res-layer-item.dragging {
+  opacity: 0.45;
+  border-color: #e67e22;
+}
+
+.res-qgis-tree .res-layer-item.drag-over {
+  border-top: 2px solid #e67e22;
+}
+
+.res-z-badge {
+  font-size: 0.64rem;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(230, 126, 34, 0.22);
+  color: #fdba74;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.res-order-btns {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.res-order-btn {
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: #0f172a;
+  color: #e2e8f0;
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.res-order-btn:hover {
+  background: #e67e22;
+  border-color: #e67e22;
+  color: #ffffff;
+}
+
+.res-attr-panel {
+  margin-top: auto;
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.res-attr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.74rem;
+  color: #fed7aa;
+}
+
+.res-attr-table-wrap {
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 8px;
+  background: #0f172a;
+}
+
+.res-attr-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.68rem;
+  color: #e2e8f0;
+}
+
+.res-attr-table th,
+.res-attr-table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.res-attr-table th {
+  position: sticky;
+  top: 0;
+  background: #1e293b;
+  color: #94a3b8;
+}
+
+@media (max-width: 1020px) {
+  .researcher-qgis-layout {
+    grid-template-columns: 1fr;
+    position: relative;
+  }
+
+  .res-mobile-only {
+    display: inline-flex;
+  }
+
+  .researcher-layers-dock {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: min(300px, 86vw);
+    z-index: 710;
+    border-right: 1px solid rgba(230, 126, 34, 0.45);
+    box-shadow: 12px 0 32px rgba(0, 0, 0, 0.5);
+    transform: translateX(-105%);
+    transition: transform 0.26s var(--ease-fluid);
+  }
+
+  .researcher-layers-dock.open {
+    transform: translateX(0);
+  }
+
+  .researcher-sidebar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    max-height: 62%;
+    z-index: 700;
+    border-left: none;
+    border-top: 1px solid rgba(230, 126, 34, 0.45);
+    border-radius: 18px 18px 0 0;
+    box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.45);
+    transform: translateY(105%);
+    transition: transform 0.28s var(--ease-fluid);
+  }
+
+  .researcher-sidebar.open {
+    transform: translateY(0);
+  }
+}
+
 .popup-desc {
   margin: 4px 0 8px;
   white-space: pre-wrap;

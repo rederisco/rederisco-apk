@@ -509,15 +509,9 @@
               <label for="reg-res-cargo">Cargo / Vínculo</label>
               <input id="reg-res-cargo" type="text" class="researcher-text-input" placeholder="Ex.: Pesquisador GEOTEC / PPGEO" maxlength="80" value="Pesquisador GEOTEC" />
             </div>
-            <div class="res-two-cols">
-              <div class="form-group">
-                <label for="reg-res-login">Login</label>
-                <input id="reg-res-login" type="text" class="researcher-text-input" placeholder="ex.: manoel" maxlength="30" required />
-              </div>
-              <div class="form-group">
-                <label for="reg-res-validade">Validade (opcional)</label>
-                <input id="reg-res-validade" type="date" class="researcher-text-input" />
-              </div>
+            <div class="form-group">
+              <label for="reg-res-login">Login</label>
+              <input id="reg-res-login" type="text" class="researcher-text-input" placeholder="ex.: manoel" maxlength="30" required />
             </div>
             <div class="form-group">
               <label for="reg-res-senha">Senha do Pesquisador (mín. 6 caracteres)</label>
@@ -561,10 +555,43 @@
         </div>
       </header>
 
-      <div class="researcher-body">
-        <!-- Mapa GIS -->
+      <div class="researcher-body researcher-qgis-layout">
+        <!-- PAINEL ESQUERDO ESTILO QGIS: GERENCIADOR DE LAYERS COM Z-INDEX E SOBREPOSIÇÃO -->
+        <aside id="researcher-layers-dock" class="researcher-layers-dock">
+          <div class="res-dock-head">
+            <div>
+              <h3>Camadas / Layers (<span id="res-layer-count">0</span>)</h3>
+              <span class="res-dock-sub">Topo da lista = em cima no mapa</span>
+            </div>
+            <label for="input-res-file" class="res-mini-btn res-mini-primary" title="Adicionar Shapefile (.zip), KML, KMZ ou GeoJSON" style="cursor:pointer;">+ Layer</label>
+          </div>
+
+          <div class="res-dock-quick">
+            <select id="res-focus-community" class="res-mini-select" style="width:100%;" aria-label="Centralizar em comunidade">
+              <option value="">Ir para comunidade...</option>
+              <option value="jardim-uchoa">Jardim Uchôa - Recife</option>
+              <option value="nova-descoberta">Nova Descoberta - Recife</option>
+              <option value="dois-carneiros">Dois Carneiros - Jaboatão</option>
+            </select>
+          </div>
+
+          <!-- Lista ordenável (↑ / ↓ e Drag & Drop) com Z-index real no mapa -->
+          <ul id="res-layers-list" class="res-layers-list res-qgis-tree"></ul>
+
+          <!-- Tabela de Atributos (estilo QGIS — aparece ao clicar em 📋 em qualquer camada) -->
+          <div id="res-attr-panel" class="res-attr-panel hidden">
+            <div class="res-attr-head">
+              <strong id="res-attr-title">Tabela de Atributos</strong>
+              <button id="btn-close-attr" type="button" class="res-mini-btn">&times;</button>
+            </div>
+            <div id="res-attr-table-wrap" class="res-attr-table-wrap"></div>
+          </div>
+        </aside>
+
+        <!-- CENTRO: MAPA GIS -->
         <div class="researcher-map-stage">
           <div class="res-map-floating-bar">
+            <button id="btn-res-toggle-layers-dock" type="button" class="res-chip res-mobile-only">Layers</button>
             <select id="select-res-basemap" class="res-chip res-chip-select" aria-label="Mapa base">
               <option value="satellite">Satélite + Ruas</option>
               <option value="street">Mapa de Ruas</option>
@@ -577,7 +604,7 @@
             <button id="btn-res-draw-poly" type="button" class="res-chip res-chip-accent">+ Polígono</button>
             <button id="btn-res-draw-line" type="button" class="res-chip">+ Linha / Medir</button>
             <button id="btn-res-draw-point" type="button" class="res-chip">+ Ponto</button>
-            <button id="btn-res-toggle-drawer" type="button" class="res-chip res-mobile-only">GIS &amp; Exportar</button>
+            <button id="btn-res-toggle-drawer" type="button" class="res-chip res-mobile-only">Toolbox</button>
           </div>
 
           <!-- Legenda Cartográfica Interativa sobre o Mapa GIS -->
@@ -612,11 +639,11 @@
           <div id="researcher-map" class="researcher-map"></div>
         </div>
 
-        <!-- Painel Lateral GIS Completo -->
+        <!-- PAINEL DIREITO: TOOLBOX DE GEOPROCESSAMENTO & EXPORTAÇÃO -->
         <aside id="researcher-sidebar" class="researcher-sidebar">
           <div class="res-panel-block">
-            <h3>1. Sobrepor Camadas Espaciais</h3>
-            <p class="res-hint">Carregue <strong>Shapefile (.zip)</strong>, <strong>KML</strong>, <strong>KMZ</strong> ou <strong>GeoJSON</strong>.</p>
+            <h3>1. Importar Camadas</h3>
+            <p class="res-hint"><strong>Shapefile (.zip)</strong>, <strong>KML</strong>, <strong>KMZ</strong> ou <strong>GeoJSON</strong>.</p>
             <label for="input-res-file" class="res-upload-btn">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -629,39 +656,27 @@
           </div>
 
           <div class="res-panel-block">
-            <h3>2. Análise Espacial (Geoprocessamento)</h3>
+            <h3>2. Toolbox de Geoprocessamento</h3>
             <div class="res-gis-tool-row">
               <select id="select-buffer-target" class="res-mini-select" style="flex:1;" aria-label="Alvo do Buffer">
                 <option value="__comm_points__">Pontos da Comunidade Ativa</option>
               </select>
-              <input id="input-buffer-meters" type="number" class="res-mini-input" style="max-width:78px;flex:0;" value="100" min="10" max="5000" step="10" title="Raio em metros" />
+              <input id="input-buffer-meters" type="number" class="res-mini-input" style="max-width:74px;flex:0;" value="100" min="10" max="5000" step="10" title="Raio em metros" />
               <button id="btn-res-run-buffer" type="button" class="res-mini-btn res-mini-primary">Buffer (m)</button>
             </div>
             <div class="res-gis-actions-grid">
               <button id="btn-res-point-in-poly" type="button" class="res-exp-btn" title="Conta ocorrências dentro dos polígonos ativos e calcula densidade">Ponto em Polígono</button>
               <button id="btn-res-convex-hull" type="button" class="res-exp-btn" title="Gera a envoltória convexa dos pontos visíveis">Envoltória Convexa</button>
-              <button id="btn-res-centroid" type="button" class="res-exp-btn" title="Calcula o centro médio geométrico (centróide)">Centróide</button>
+              <button id="btn-res-centroid" type="button" class="res-exp-btn" title="Calcula o centro médio geométrico">Centróide</button>
+              <button id="btn-res-merge-layers" type="button" class="res-exp-btn" title="Mescla todas as camadas visíveis em uma única camada vetorial">Mesclar Camadas</button>
+              <button id="btn-res-bbox-layer" type="button" class="res-exp-btn" title="Gera retângulo envolvente (Bounding Box) das camadas visíveis">Bounding Box</button>
+              <button id="btn-res-clear-layers" type="button" class="res-exp-btn" title="Limpa todas as camadas importadas/desenhadas">Limpar Tudo</button>
             </div>
             <div id="res-analysis-output" class="res-analysis-box hidden"></div>
           </div>
 
           <div class="res-panel-block">
-            <div class="res-block-header">
-              <h3>3. Camadas Ativas (<span id="res-layer-count">0</span>)</h3>
-              <select id="res-focus-community" class="res-mini-select" aria-label="Centralizar em comunidade">
-                <option value="">Ir para comunidade...</option>
-                <option value="jardim-uchoa">Jardim Uchôa - Recife</option>
-                <option value="nova-descoberta">Nova Descoberta - Recife</option>
-                <option value="dois-carneiros">Dois Carneiros - Jaboatão</option>
-              </select>
-            </div>
-            <ul id="res-layers-list" class="res-layers-list">
-              <li class="res-empty-item">Nenhuma camada sobreposta ou geometria criada ainda.</li>
-            </ul>
-          </div>
-
-          <div class="res-panel-block">
-            <h3>4. Exportar Mapa e Dados</h3>
+            <h3>3. Exportar Mapa e Dados</h3>
             <input
               id="input-export-title"
               type="text"

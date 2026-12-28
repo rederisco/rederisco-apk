@@ -1413,7 +1413,7 @@ function handleResearcherRegister_(data) {
   const hash = sha256Hex_(salt + ":" + senha);
   const nowIso = new Date().toISOString();
 
-  // Como foi validado com ADMIN_TOKEN, o cadastro já entra ATIVO ("SIM")
+  // Como foi validado com ADMIN_TOKEN, o cadastro já entra ATIVO ("SIM") com validade permanente
   sheet.appendRow([
     sanitizeSheetCell_(login, 30),
     hash,
@@ -1421,11 +1421,11 @@ function handleResearcherRegister_(data) {
     nome,
     cargo,
     "SIM",
-    validade,
+    "PERMANENTE",
     nowIso
   ]);
 
-  appendAuditLog_("PESQUISADOR_CADASTRADO", nome, login, "SIM", cargo + (validade ? " • Validade: " + validade : ""));
+  appendAuditLog_("PESQUISADOR_CADASTRADO", nome, login, "SIM", cargo + " • Acesso permanente");
 
   return jsonResponse_({
     status: "ok",
@@ -1554,14 +1554,6 @@ function verifyResearcherOrAdminToken_(rawSecret, rawLogin) {
       }
       if (ativoStr !== "SIM" && ativoStr !== "TRUE" && ativoStr !== "1") {
         throw new Error("VALIDATION: Este acesso de pesquisador está desativado.");
-      }
-
-      const rawVal = idxValidade >= 0 ? values[i][idxValidade] : "";
-      if (rawVal) {
-        const expDate = rawVal instanceof Date ? rawVal : new Date(String(rawVal).slice(0, 10) + "T23:59:59");
-        if (!isNaN(expDate.getTime()) && nowMs > expDate.getTime()) {
-          throw new Error("VALIDATION: A validade deste acesso de pesquisador expirou.");
-        }
       }
 
       cache.remove(failKey);
@@ -1926,7 +1918,7 @@ function handleResearcherRegister_(data) {
   const hash = sha256Hex_(salt + ":" + senha);
   const nowIso = new Date().toISOString();
 
-  // Como foi validado com ADMIN_TOKEN, o cadastro já entra ATIVO ("SIM")
+  // Como foi validado com ADMIN_TOKEN, o cadastro já entra ATIVO ("SIM") com validade permanente
   sheet.appendRow([
     sanitizeSheetCell_(login, 30),
     hash,
@@ -1934,11 +1926,11 @@ function handleResearcherRegister_(data) {
     nome,
     cargo,
     "SIM",
-    validade,
+    "PERMANENTE",
     nowIso
   ]);
 
-  appendAuditLog_("PESQUISADOR_CADASTRADO", nome, login, "SIM", cargo + (validade ? " • Validade: " + validade : ""));
+  appendAuditLog_("PESQUISADOR_CADASTRADO", nome, login, "SIM", cargo + " • Acesso permanente");
 
   return jsonResponse_({
     status: "ok",
@@ -2067,14 +2059,6 @@ function verifyResearcherOrAdminToken_(rawSecret, rawLogin) {
       }
       if (ativoStr !== "SIM" && ativoStr !== "TRUE" && ativoStr !== "1") {
         throw new Error("VALIDATION: Este acesso de pesquisador está desativado.");
-      }
-
-      const rawVal = idxValidade >= 0 ? values[i][idxValidade] : "";
-      if (rawVal) {
-        const expDate = rawVal instanceof Date ? rawVal : new Date(String(rawVal).slice(0, 10) + "T23:59:59");
-        if (!isNaN(expDate.getTime()) && nowMs > expDate.getTime()) {
-          throw new Error("VALIDATION: A validade deste acesso de pesquisador expirou.");
-        }
       }
 
       cache.remove(failKey);

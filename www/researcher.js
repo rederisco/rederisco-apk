@@ -145,7 +145,6 @@
       const nome = (document.getElementById("reg-res-nome")?.value || "").trim();
       const cargo = (document.getElementById("reg-res-cargo")?.value || "").trim() || "Pesquisador GEOTEC";
       const login = (document.getElementById("reg-res-login")?.value || "").trim().toLowerCase();
-      const validade = (document.getElementById("reg-res-validade")?.value || "").trim();
       const senha = document.getElementById("reg-res-senha")?.value || "";
       const adminToken = (document.getElementById("reg-res-admin-token")?.value || "").trim();
 
@@ -177,14 +176,19 @@
             nome,
             cargo,
             login,
-            senha,
-            validade
+            senha
           })
         });
         if (!res.ok) throw new Error("Erro HTTP " + res.status);
         const data = await res.json();
         if (data.status !== "ok") {
-          throw new Error(data.message || "Falha no cadastro (verifique se o Code.gs atualizado foi publicado).");
+          const rawErr = String(data.message || "");
+          if (rawErr.toLowerCase().includes("coordenadas") || rawErr.toLowerCase().includes("endereço")) {
+            throw new Error(
+              "Seu Google Apps Script ainda está na versão antiga! Cole o novo Code.gs no Apps Script e publique uma Nova versão (Implantar → Gerenciar implantações → ✏️ → Nova versão)."
+            );
+          }
+          throw new Error(rawErr || "Falha no cadastro.");
         }
 
         regForm.reset();
@@ -578,7 +582,17 @@
     });
 
     document.getElementById("btn-res-toggle-drawer")?.addEventListener("click", () => {
+      document.getElementById("researcher-layers-dock")?.classList.remove("open");
       sidebar?.classList.toggle("open");
+    });
+
+    document.getElementById("btn-res-toggle-layers-dock")?.addEventListener("click", () => {
+      sidebar?.classList.remove("open");
+      document.getElementById("researcher-layers-dock")?.classList.toggle("open");
+    });
+
+    document.getElementById("btn-close-attr")?.addEventListener("click", () => {
+      document.getElementById("res-attr-panel")?.classList.add("hidden");
     });
 
     document.getElementById("res-focus-community")?.addEventListener("change", (e) => {
@@ -610,11 +624,14 @@
     document.getElementById("btn-res-poly-cancel")?.addEventListener("click", cancelGeometryDrawing);
     document.getElementById("btn-res-poly-finish")?.addEventListener("click", finishGeometryDrawing);
 
-    // Geoprocessamento: Buffer, Ponto-em-Polígono, Envoltória Convexa, Centróide
+    // Geoprocessamento: Buffer, Ponto-em-Polígono, Envoltória Convexa, Centróide, Mesclar, Bounding Box
     document.getElementById("btn-res-run-buffer")?.addEventListener("click", runSpatialBufferTool);
     document.getElementById("btn-res-point-in-poly")?.addEventListener("click", runPointInPolygonAnalysis);
     document.getElementById("btn-res-convex-hull")?.addEventListener("click", runConvexHullTool);
     document.getElementById("btn-res-centroid")?.addEventListener("click", runCentroidTool);
+    document.getElementById("btn-res-merge-layers")?.addEventListener("click", runMergeVisibleLayersTool);
+    document.getElementById("btn-res-bbox-layer")?.addEventListener("click", runBoundingBoxTool);
+    document.getElementById("btn-res-clear-layers")?.addEventListener("click", clearAllResearcherLayers);
 
     // Exportações
     document.getElementById("btn-res-exp-jpg")?.addEventListener("click", () => exportMapImage("image/jpeg", "jpg"));
@@ -1119,14 +1136,169 @@
     return { type: "FeatureCollection", features };
   }
 
+  function runMergeVisibleLayersTool() {
+    const active = resLayers.filter((l) => l.visible);
+    if (active.length < 2) {
+      return showToastSafe("Deixe pelo menos 2 camadas visíveis para mesclar.", true);
+    }
+    const mergedFeatures = [];
+    active.forEach((l) => {
+      (l.geojson.features || []).forEach((f) => {
+        mergedFeatures.push({
+          type: "Feature",
+          properties: Object.assign({ camada_origem: l.name, tipo_origem: l.sourceType }, f.properties || {}),
+          geometry: f.geometry
+        });
+      });
+    });
+    addResearcherLayer({
+      name: `Mesclada (${active.length} camadas)`,
+      sourceType: "Mescla GIS",
+      geojson: { type: "FeatureCollection", features: mergedFeatures },
+      color: "#10b981",
+      opacity: 0.25
+    });
+    logResearcherAction("MESCLAR_CAMADAS", `${active.length} camadas`, `${mergedFeatures.length} feições`);
+    showToastSafe(`Nova camada mesclada criada (${mergedFeatures.length} feições)!`, false);
+  }
+
+  function runBoundingBoxTool() {
+    const active = resLayers.filter((l) => l.visible);
+    let bounds = null;
+    active.forEach((l) => {
+      try {
+        const b = l.leafletLayer.getBounds();
+        if (b && b.isValid()) bounds = bounds ? bounds.extend(b) : L.latLngBounds(b.getSouthWest(), b.getNorthEast());
+      } catch (_) {}
+    });
+    if (!bounds) {
+      const pts = getCommunityPointsValid();
+      if (!pts.length) return showToastSafe("Nenhuma feição visível para gerar Bounding Box.", true);
+      bounds = L.latLngBounds(pts.map((p) => [parseFloat(p.latitude), parseFloat(p.longitude)]));
+    }
+    const sw = bounds.getSouthWest();
+    const ne = bounds.getNorthEast();
+    const ring = [
+      [sw.lng, sw.lat],
+      [ne.lng, sw.lat],
+      [ne.lng, ne.lat],
+      [sw.lng, ne.lat],
+      [sw.lng, sw.lat]
+    ];
+    const latLngs = [
+      [sw.lat, sw.lng],
+      [sw.lat, ne.lng],
+      [ne.lat, ne.lng],
+      [ne.lat, sw.lng]
+    ];
+    const areaM2 = computeSphericalPolygonAreaM2(latLngs);
+    const perimM = computePolygonPerimeterM(latLngs);
+    addResearcherLayer({
+      name: "Bounding Box (Extensão)",
+      sourceType: "Envelope GIS",
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            properties: { nome: "Bounding Box", area_m2: Math.round(areaM2), perimetro_m: Math.round(perimM) },
+            geometry: { type: "Polygon", coordinates: [ring] }
+          }
+        ]
+      },
+      color: "#3b82f6",
+      opacity: 0.14,
+      areaM2,
+      perimeterM: perimM
+    });
+    logResearcherAction("BOUNDING_BOX", "Envelope", formatAreaText(areaM2));
+    showToastSafe(`Bounding Box gerado (${formatAreaText(areaM2)})!`, false);
+  }
+
+  function clearAllResearcherLayers() {
+    if (!resLayers.length) return;
+    resLayers.forEach((l) => {
+      if (resMap && resMap.hasLayer(l.leafletLayer)) resMap.removeLayer(l.leafletLayer);
+    });
+    resLayers = [];
+    document.getElementById("res-attr-panel")?.classList.add("hidden");
+    document.getElementById("res-analysis-output")?.classList.add("hidden");
+    renderResearcherLayersList();
+    renderResearcherMapLegend();
+    refreshBufferTargetSelect();
+    showToastSafe("Camadas do pesquisador limpas.", false);
+  }
+
+  function applyLayerStackZOrder() {
+    if (!resMap) return;
+    // Índice 0 na lista = TOPO no mapa (maior zIndex, igual QGIS/ArcGIS!)
+    const total = resLayers.length;
+    resLayers.forEach((l, idx) => {
+      const z = 420 + (total - idx) * 10;
+      const pane = resMap.getPane(l.paneName);
+      if (pane) pane.style.zIndex = String(z);
+    });
+  }
+
+  function moveResearcherLayer(layerId, delta) {
+    const idx = resLayers.findIndex((x) => x.id === layerId);
+    if (idx < 0) return;
+    const targetIdx = idx + delta;
+    if (targetIdx < 0 || targetIdx >= resLayers.length) return;
+    const [moved] = resLayers.splice(idx, 1);
+    resLayers.splice(targetIdx, 0, moved);
+    applyLayerStackZOrder();
+    renderResearcherLayersList();
+    renderResearcherMapLegend();
+  }
+
+  function openAttributeTableForLayer(layer) {
+    const panel = document.getElementById("res-attr-panel");
+    const titleEl = document.getElementById("res-attr-title");
+    const wrap = document.getElementById("res-attr-table-wrap");
+    if (!panel || !wrap) return;
+
+    const features = layer.geojson?.features || [];
+    if (titleEl) titleEl.textContent = `Atributos: ${layer.name} (${features.length})`;
+
+    const keysSet = new Set();
+    features.slice(0, 60).forEach((f) => {
+      Object.keys(f.properties || {}).forEach((k) => keysSet.add(k));
+    });
+    const keys = Array.from(keysSet).slice(0, 10);
+
+    if (!keys.length) {
+      wrap.innerHTML = '<div style="padding:10px;font-size:0.72rem;color:#94a3b8;">Esta camada não possui atributos tabulares.</div>';
+    } else {
+      const head = `<tr><th>#</th>${keys.map((k) => `<th>${escapeHtmlLocal(k)}</th>`).join("")}</tr>`;
+      const rows = features
+        .slice(0, 60)
+        .map(
+          (f, i) =>
+            `<tr><td>${i + 1}</td>${keys
+              .map((k) => `<td>${escapeHtmlLocal((f.properties || {})[k] ?? "")}</td>`)
+              .join("")}</tr>`
+        )
+        .join("");
+      wrap.innerHTML = `<table class="res-attr-table"><thead>${head}</thead><tbody>${rows}</tbody></table>`;
+    }
+    panel.classList.remove("hidden");
+  }
+
   function addResearcherLayer({ name, sourceType, geojson, color, opacity = 0.28, areaM2 = null, perimeterM = null }) {
     const id = "res-layer-" + resLayerSeq++;
+    const paneName = "gis-pane-" + id;
     const chosenColor = color || LAYER_PALETTE[(resLayerSeq - 2) % LAYER_PALETTE.length];
 
+    if (resMap && !resMap.getPane(paneName)) {
+      resMap.createPane(paneName);
+    }
+
     const leafletLayer = L.geoJSON(geojson, {
+      pane: paneName,
       style: () => ({ color: chosenColor, weight: 2.6, opacity: 0.95, fillColor: chosenColor, fillOpacity: opacity }),
       pointToLayer: (feature, latlng) =>
-        L.circleMarker(latlng, { radius: 6.5, fillColor: chosenColor, color: "#ffffff", weight: 2, fillOpacity: 0.95 }),
+        L.circleMarker(latlng, { pane: paneName, radius: 6.5, fillColor: chosenColor, color: "#ffffff", weight: 2, fillOpacity: 0.95 }),
       onEachFeature: (feature, layer) => {
         const lines = Object.entries(feature.properties || {})
           .slice(0, 7)
@@ -1135,8 +1307,23 @@
       }
     }).addTo(resMap);
 
-    const entry = { id, name, sourceType, geojson, color: chosenColor, opacity, visible: true, areaM2, perimeterM, leafletLayer };
-    resLayers.push(entry);
+    const entry = {
+      id,
+      paneName,
+      name,
+      sourceType,
+      geojson,
+      color: chosenColor,
+      weight: 2.6,
+      opacity,
+      visible: true,
+      areaM2,
+      perimeterM,
+      leafletLayer
+    };
+    // Insere no TOPO da pilha (igual QGIS: nova camada aparece por cima das anteriores!)
+    resLayers.unshift(entry);
+    applyLayerStackZOrder();
 
     try {
       const bounds = leafletLayer.getBounds();
@@ -1177,12 +1364,12 @@
     if (!ul) return;
 
     if (!resLayers.length) {
-      ul.innerHTML = '<li class="res-empty-item">Nenhuma camada sobreposta ou geometria criada ainda.</li>';
+      ul.innerHTML = '<li class="res-empty-item">Nenhuma camada ainda. Use "+ Layer", desenhe no mapa ou rode um Buffer/Hull.</li>';
       return;
     }
 
     ul.innerHTML = resLayers
-      .map((l) => {
+      .map((l, idx) => {
         const extra =
           l.areaM2 !== null
             ? `${l.sourceType} • ${formatAreaText(l.areaM2)} • ${formatPerimeterText(l.perimeterM)}`
@@ -1190,31 +1377,65 @@
               ? `${l.sourceType} • ${formatPerimeterText(l.perimeterM)}`
               : `${l.sourceType} • ${l.geojson.features.length} feição(ões)`;
         return `
-          <li class="res-layer-item" data-layer-id="${l.id}">
+          <li class="res-layer-item" data-layer-id="${l.id}" draggable="true">
             <div class="res-layer-top">
               <label class="res-layer-title">
                 <input type="checkbox" class="res-layer-vis"${l.visible ? " checked" : ""} />
+                <span class="res-z-badge" title="Ordem na pilha (1 = topo)">#${idx + 1}</span>
                 <span title="${escapeHtmlLocal(l.name)}">${escapeHtmlLocal(l.name)}</span>
               </label>
-              <div style="display:flex;gap:4px;">
-                <button type="button" class="res-mini-btn res-layer-zoom" title="Centralizar">Zoom</button>
-                <button type="button" class="res-mini-btn res-layer-del" title="Remover">×</button>
+              <div class="res-order-btns">
+                <button type="button" class="res-order-btn res-layer-up" title="Mover para cima (sobrepor)"${idx === 0 ? " disabled" : ""}>↑</button>
+                <button type="button" class="res-order-btn res-layer-down" title="Mover para baixo"${idx === resLayers.length - 1 ? " disabled" : ""}>↓</button>
+                <button type="button" class="res-order-btn res-layer-attr" title="Tabela de Atributos">📋</button>
+                <button type="button" class="res-order-btn res-layer-zoom" title="Centralizar">⌖</button>
+                <button type="button" class="res-order-btn res-layer-del" title="Remover">×</button>
               </div>
             </div>
             <div class="res-layer-meta">${escapeHtmlLocal(extra)}</div>
             <div class="res-layer-controls">
               <input type="color" class="res-color-pick res-layer-color" value="${l.color}" title="Cor da camada" />
-              <input type="range" class="res-layer-opacity" min="0" max="0.85" step="0.05" value="${l.opacity}" title="Opacidade" />
+              <input type="range" class="res-layer-opacity" min="0" max="0.85" step="0.05" value="${l.opacity}" title="Opacidade do preenchimento" />
+              <input type="range" class="res-layer-weight" min="1" max="6" step="0.5" value="${l.weight || 2.6}" style="max-width:56px;" title="Espessura da borda" />
             </div>
           </li>
         `;
       })
       .join("");
 
+    let draggedId = null;
+
     ul.querySelectorAll(".res-layer-item").forEach((li) => {
       const id = li.dataset.layerId;
       const item = resLayers.find((x) => x.id === id);
       if (!item) return;
+
+      li.addEventListener("dragstart", () => {
+        draggedId = id;
+        li.classList.add("dragging");
+      });
+      li.addEventListener("dragend", () => {
+        li.classList.remove("dragging");
+        ul.querySelectorAll(".drag-over").forEach((el) => el.classList.remove("drag-over"));
+      });
+      li.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        li.classList.add("drag-over");
+      });
+      li.addEventListener("dragleave", () => li.classList.remove("drag-over"));
+      li.addEventListener("drop", (e) => {
+        e.preventDefault();
+        li.classList.remove("drag-over");
+        if (!draggedId || draggedId === id) return;
+        const fromIdx = resLayers.findIndex((x) => x.id === draggedId);
+        const toIdx = resLayers.findIndex((x) => x.id === id);
+        if (fromIdx < 0 || toIdx < 0) return;
+        const [moved] = resLayers.splice(fromIdx, 1);
+        resLayers.splice(toIdx, 0, moved);
+        applyLayerStackZOrder();
+        renderResearcherLayersList();
+        renderResearcherMapLegend();
+      });
 
       li.querySelector(".res-layer-vis").addEventListener("change", (e) => {
         item.visible = e.target.checked;
@@ -1222,6 +1443,10 @@
         else resMap.removeLayer(item.leafletLayer);
         renderResearcherMapLegend();
       });
+
+      li.querySelector(".res-layer-up").addEventListener("click", () => moveResearcherLayer(id, -1));
+      li.querySelector(".res-layer-down").addEventListener("click", () => moveResearcherLayer(id, 1));
+      li.querySelector(".res-layer-attr").addEventListener("click", () => openAttributeTableForLayer(item));
 
       li.querySelector(".res-layer-color").addEventListener("input", (e) => {
         item.color = e.target.value;
@@ -1234,6 +1459,11 @@
         item.leafletLayer.setStyle({ fillOpacity: item.opacity });
       });
 
+      li.querySelector(".res-layer-weight").addEventListener("input", (e) => {
+        item.weight = Number(e.target.value);
+        item.leafletLayer.setStyle({ weight: item.weight });
+      });
+
       li.querySelector(".res-layer-zoom").addEventListener("click", () => {
         const b = item.leafletLayer.getBounds();
         if (b && b.isValid()) resMap.fitBounds(b, { padding: [36, 36], maxZoom: 17 });
@@ -1242,6 +1472,7 @@
       li.querySelector(".res-layer-del").addEventListener("click", () => {
         if (resMap.hasLayer(item.leafletLayer)) resMap.removeLayer(item.leafletLayer);
         resLayers = resLayers.filter((x) => x.id !== id);
+        applyLayerStackZOrder();
         renderResearcherLayersList();
         renderResearcherMapLegend();
         refreshBufferTargetSelect();
@@ -1342,9 +1573,12 @@
       });
     }
 
-    // Camadas vetoriais do pesquisador
+    // Camadas vetoriais do pesquisador respeitando a ordem da pilha (da base para o topo!)
     const activeLayers = resLayers.filter((l) => l.visible);
-    activeLayers.forEach((l) => drawGeoJsonOnCanvas(ctx, l.geojson, l.color, l.opacity, headerH, scaleX, scaleY));
+    activeLayers
+      .slice()
+      .reverse()
+      .forEach((l) => drawGeoJsonOnCanvas(ctx, l.geojson, l.color, l.opacity, headerH, scaleX, scaleY));
 
     // Seta Norte
     const nx = W - 46;
