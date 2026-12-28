@@ -31,12 +31,21 @@
     <!-- Card Flutuante Translúcido (Glassmorphism) no topo -->
     <header class="glass-header" id="glass-header">
       <div class="header-brand">
-        <img
-          id="app-logo-img"
-          src="logo-rederisco.png"
-          alt="Logo RedeRisco"
-          class="brand-logo"
-        />
+        <button
+          id="btn-open-hub-menu"
+          class="brand-logo-btn"
+          type="button"
+          title="Abrir menu RedeRisco"
+          aria-label="Abrir menu principal do RedeRisco"
+          aria-expanded="false"
+        >
+          <img
+            id="app-logo-img"
+            src="logo-rederisco.png"
+            alt="Logo RedeRisco"
+            class="brand-logo"
+          />
+        </button>
         <div id="header-community-info" class="header-text-group">
           <h1 id="header-title">Jardim Uchôa</h1>
           <div class="header-subtitle">
@@ -291,6 +300,138 @@
         </div>
       </section>
     </main>
+
+    <!-- Menu Principal em Tela Cheia (sai do ícone gráfico da barra superior e sobrepõe até a barra inferior) -->
+    <div id="hub-menu-overlay" class="hub-menu-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="hub-menu-title">
+      <div class="hub-menu-topbar">
+        <div class="hub-menu-brand">
+          <img src="logo-rederisco.png" alt="RedeRisco" class="hub-menu-logo" />
+          <div>
+            <h2 id="hub-menu-title">RedeRisco</h2>
+            <p class="hub-menu-sub">Conectar para Prevenir &bull; Menu Completo</p>
+          </div>
+        </div>
+        <button id="btn-close-hub-menu" type="button" class="hub-back-btn" aria-label="Voltar ao mapa">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="15 18 9 12 15 6"></polyline>
+          </svg>
+          <span>Voltar</span>
+        </button>
+      </div>
+
+      <div class="hub-menu-scroll">
+        <!-- Seção 1: Comunidades Mapeadas -->
+        <section class="hub-section">
+          <h3 class="hub-section-title">Comunidades</h3>
+          <div class="hub-comm-grid">
+            <button type="button" class="hub-comm-card" data-hub-community="jardim-uchoa">
+              <span class="hub-tile-icon hub-icon-orange" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 21s-6.5-5.8-6.5-11.2a6.5 6.5 0 1 1 13 0C18.5 15.2 12 21 12 21z"></path>
+                  <circle cx="12" cy="9.8" r="2.2"></circle>
+                </svg>
+              </span>
+              <span class="hub-comm-info">
+                <strong>Jardim Uchôa</strong>
+                <small>Recife &bull; Areias</small>
+              </span>
+              <span class="hub-comm-active-tag">Ativa</span>
+            </button>
+
+            <button type="button" class="hub-comm-card" data-hub-community="nova-descoberta">
+              <span class="hub-tile-icon hub-icon-blue" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 21s-6.5-5.8-6.5-11.2a6.5 6.5 0 1 1 13 0C18.5 15.2 12 21 12 21z"></path>
+                  <circle cx="12" cy="9.8" r="2.2"></circle>
+                </svg>
+              </span>
+              <span class="hub-comm-info">
+                <strong>Nova Descoberta</strong>
+                <small>Recife &bull; RPA 03</small>
+              </span>
+              <span class="hub-comm-active-tag">Ativa</span>
+            </button>
+
+            <button type="button" class="hub-comm-card" data-hub-community="dois-carneiros">
+              <span class="hub-tile-icon hub-icon-green" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 21s-6.5-5.8-6.5-11.2a6.5 6.5 0 1 1 13 0C18.5 15.2 12 21 12 21z"></path>
+                  <circle cx="12" cy="9.8" r="2.2"></circle>
+                </svg>
+              </span>
+              <span class="hub-comm-info">
+                <strong>Dois Carneiros</strong>
+                <small>Jaboatão dos Guararapes</small>
+              </span>
+              <span class="hub-comm-active-tag">Ativa</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Seção 2: Recursos e Navegação -->
+        <section class="hub-section">
+          <h3 class="hub-section-title">Recursos do Aplicativo</h3>
+          <div class="hub-actions-grid">
+            <button type="button" class="hub-action-tile" data-hub-action="hexaclima">
+              <span class="hub-tile-icon hub-icon-orange" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"></path>
+                </svg>
+              </span>
+              <strong>HexaClima</strong>
+              <small>Monitoramento</small>
+            </button>
+
+            <button type="button" class="hub-action-tile" data-hub-action="summary">
+              <span class="hub-tile-icon hub-icon-blue" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="18" y1="20" x2="18" y2="10"></line>
+                  <line x1="12" y1="20" x2="12" y2="4"></line>
+                  <line x1="6" y1="20" x2="6" y2="14"></line>
+                </svg>
+              </span>
+              <strong>Resumo</strong>
+              <small>Dados e contexto</small>
+            </button>
+
+            <button type="button" class="hub-action-tile" data-hub-action="new-point">
+              <span class="hub-tile-icon hub-icon-green" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="9"></circle>
+                  <line x1="12" y1="8" x2="12" y2="16"></line>
+                  <line x1="8" y1="12" x2="16" y2="12"></line>
+                </svg>
+              </span>
+              <strong>Registrar</strong>
+              <small>Marcar no mapa</small>
+            </button>
+
+            <button type="button" class="hub-action-tile" data-hub-action="sobre">
+              <span class="hub-tile-icon hub-icon-purple" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10"></circle>
+                  <line x1="12" y1="16" x2="12" y2="12"></line>
+                  <line x1="12" y1="8" x2="12.01" y2="8"></line>
+                </svg>
+              </span>
+              <strong>Sobre</strong>
+              <small>GEOTEC / UFPE</small>
+            </button>
+          </div>
+        </section>
+
+        <!-- Seção 3: Interface de Clima Completa das 3 Comunidades (Open-Meteo ao vivo) -->
+        <section class="hub-section" id="hub-weather-section">
+          <div class="hub-section-header">
+            <h3 class="hub-section-title" style="margin:0;">Clima Completo — 3 Comunidades</h3>
+            <span class="hub-weather-source-tag">Open-Meteo &bull; 3 dias</span>
+          </div>
+          <div id="hub-weather-grid" class="hub-weather-grid">
+            <div class="hub-weather-loading">Carregando previsão das 3 comunidades...</div>
+          </div>
+        </section>
+      </div>
+    </div>
 
     <!-- Pop-up de Boas-Vindas -->
     <div id="welcome-modal" class="welcome-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="welcome-title">

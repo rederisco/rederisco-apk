@@ -132,6 +132,7 @@ document.addEventListener("DOMContentLoaded", () => {
   deviceIdentity = getOrCreateDeviceIdentity();
   initPwaSupport();
   initWelcomeModal();
+  initHubMenuOverlay();
   initNavigation();
   initHexaClimaOverlay();
   initWeatherModal();
@@ -2655,4 +2656,179 @@ async function syncOfflineQueue() {
     showToast(`${sentCount} registro(s) offline sincronizado(s) com sucesso!`, false, 3000);
     loadRiskPoints({ silentIfUnconfigured: true, forceRefresh: true });
   }
+}
+
+// ============================================================================
+// MENU PRINCIPAL EM TELA CHEIA (SAI DO ÍCONE GRÁFICO + CLIMA DAS 3 COMUNIDADES)
+// ============================================================================
+function initHubMenuOverlay() {
+  const openBtn = document.getElementById("btn-open-hub-menu");
+  const closeBtn = document.getElementById("btn-close-hub-menu");
+  const overlay = document.getElementById("hub-menu-overlay");
+  if (!openBtn || !overlay) return;
+
+  const closeHub = (afterClose) => {
+    if (overlay.classList.contains("hidden")) {
+      if (typeof afterClose === "function") afterClose();
+      return;
+    }
+    overlay.classList.add("closing");
+    openBtn.setAttribute("aria-expanded", "false");
+    setTimeout(() => {
+      overlay.classList.add("hidden");
+      overlay.classList.remove("closing");
+      if (typeof afterClose === "function") afterClose();
+    }, 240);
+  };
+
+  openBtn.addEventListener("click", () => {
+    overlay.classList.remove("hidden", "closing");
+    openBtn.setAttribute("aria-expanded", "true");
+    syncHubActiveCommunityCards();
+    loadAllThreeCommunitiesWeatherInHub();
+  });
+
+  closeBtn?.addEventListener("click", () => closeHub());
+
+  // Trocar comunidade direto pelo Menu Hub
+  overlay.querySelectorAll("[data-hub-community]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetId = btn.dataset.hubCommunity;
+      closeHub(() => showMapView(targetId));
+    });
+  });
+
+  // Atalhos dos recursos (HexaClima, Resumo, Registrar, Sobre)
+  overlay.querySelectorAll("[data-hub-action]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const action = btn.dataset.hubAction;
+      closeHub(() => {
+        if (action === "hexaclima") {
+          document.getElementById("btn-open-hexaclima")?.click();
+        } else if (action === "summary") {
+          showMapView(activeCommunityId);
+          setTimeout(() => document.getElementById("btn-open-summary")?.click(), 80);
+        } else if (action === "new-point") {
+          showMapView(activeCommunityId);
+          setTimeout(() => enterPinMode(), 120);
+        } else if (action === "sobre") {
+          showSobreView();
+        }
+      });
+    });
+  });
+}
+
+function syncHubActiveCommunityCards() {
+  const overlay = document.getElementById("hub-menu-overlay");
+  if (!overlay) return;
+  overlay.querySelectorAll("[data-hub-community]").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.hubCommunity === activeCommunityId);
+  });
+}
+
+async function fetchWeatherForCommunityObj(comm) {
+  const cached = weatherCache[comm.id];
+  if (cached && Date.now() - cached.fetchedAt < WEATHER_CACHE_TTL_MS) {
+    return cached.data;
+  }
+  const [lat, lng] = comm.center;
+  const params = new URLSearchParams({
+    latitude: lat.toFixed(4),
+    longitude: lng.toFixed(4),
+    current: "temperature_2m,relative_humidity_2m,precipitation,weather_code",
+    daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max",
+    forecast_days: "3",
+    timezone: "America/Recife"
+  });
+  try {
+    const res = await fetch(`${OPEN_METEO_API_URL}?${params.toString()}`);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    weatherCache[comm.id] = { fetchedAt: Date.now(), data };
+    if (comm.id === activeCommunityId) renderWeatherTrigger(data);
+    return data;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function loadAllThreeCommunitiesWeatherInHub() {
+  const grid = document.getElementById("hub-weather-grid");
+  if (!grid) return;
+
+  const commList = Object.values(COMMUNITIES);
+  const results = await Promise.all(
+    commList.map(async (comm) => ({ comm, data: await fetchWeatherForCommunityObj(comm) }))
+  );
+
+  grid.innerHTML = results
+    .map(({ comm, data }) => {
+      if (!data || !data.current || !data.daily) {
+        return `
+          <article class="hub-weather-card">
+            <div class="hub-weather-card-top">
+              <div>
+                <h4 class="hub-weather-comm-name">${escapeHtml(comm.shortTitle)}</h4>
+                <span class="hub-weather-comm-sub">${escapeHtml(comm.subtitle)}</span>
+              </div>
+              <div class="hub-weather-temp-big">☁️ --°</div>
+            </div>
+            <p class="weather-situation-desc">Previsão indisponível sem conexão.</p>
+          </article>
+        `;
+      }
+
+      const temp = Math.round(Number(data.current.temperature_2m));
+      const hum = Math.round(Number(data.current.relative_humidity_2m));
+      const rainNow = Number(data.current.precipitation || 0);
+      const curWmo = describeWmoCode(data.current.weather_code);
+      const sit = classifyCalmWeatherSituation(data);
+
+      const times = data.daily.time || [];
+      const codes = data.daily.weather_code || [];
+      const mins = data.daily.temperature_2m_min || [];
+      const maxs = data.daily.temperature_2m_max || [];
+      const sums = data.daily.precipitation_sum || [];
+      const probs = data.daily.precipitation_probability_max || [];
+
+      let daysHtml = "";
+      for (let i = 0; i < Math.min(3, times.length); i++) {
+        const dWmo = describeWmoCode(codes[i]);
+        const dLabel = i === 0 ? "Hoje" : i === 1 ? "Amanhã" : formatForecastDayLabel(times[i], i).split(" ")[0];
+        daysHtml += `
+          <div class="hub-weather-day-chip">
+            <strong>${escapeHtml(dLabel)}</strong>
+            <span aria-hidden="true">${dWmo.emoji}</span>
+            <span class="day-mm">${Number(sums[i] || 0).toFixed(1)} mm</span>
+            <span class="day-temp">${Math.round(Number(probs[i] || 0))}% &bull; ${Math.round(Number(mins[i]))}°/${Math.round(Number(maxs[i]))}°</span>
+          </div>
+        `;
+      }
+
+      return `
+        <article class="hub-weather-card">
+          <div class="hub-weather-card-top">
+            <div>
+              <h4 class="hub-weather-comm-name">${escapeHtml(comm.shortTitle)}</h4>
+              <span class="hub-weather-comm-sub">${escapeHtml(comm.subtitle)}</span>
+            </div>
+            <div class="hub-weather-temp-big">
+              <span aria-hidden="true">${curWmo.emoji}</span>
+              <span>${Number.isFinite(temp) ? temp + "°C" : "--"}</span>
+            </div>
+          </div>
+          <div class="hub-weather-status-pill ${sit.levelClass}">
+            <span class="weather-status-dot ${sit.dotClass}" aria-hidden="true"></span>
+            <span>${escapeHtml(sit.label)}</span>
+          </div>
+          <div class="hub-weather-metrics">
+            <span>💧 Umidade: ${Number.isFinite(hum) ? hum + "%" : "--"}</span>
+            <span>🌧️ Agora: ${rainNow.toFixed(1)} mm</span>
+          </div>
+          <div class="hub-weather-days">${daysHtml}</div>
+        </article>
+      `;
+    })
+    .join("");
 }
