@@ -1,42 +1,61 @@
 // ============================================================================
-// CONFIGURAÇÃO DO BACKEND (Google Apps Script -> Google Sheets + Google Drive)
-// Substitua pela URL da implantação do seu Web App do Google Apps Script.
-// Enquanto não configurada, o app carrega automaticamente os datasets locais
-// por comunidade (www/data/jardim-uchoa.json e www/data/nova-descoberta.json).
+// CONFIGURAÇÃO DO BACKEND E INTEGRAÇÕES EXTERNAS
 // ============================================================================
 const APPS_SCRIPT_URL = "COLE_AQUI_A_URL_DO_SEU_GOOGLE_APPS_SCRIPT";
+const HEXACLIMA_URL = "https://hexacloud.com.br/dashboard/?session=GEOTEC";
 
 const HIGH_ACTIVITY_THRESHOLD_24H = 5;
 const WELCOME_SESSION_KEY = "rederisco_welcome_seen";
 
-// Configuração Multi-Comunidade
+// Configuração Multi-Comunidade (3 comunidades preservadas na barra inferior)
 const COMMUNITIES = {
   "jardim-uchoa": {
     id: "jardim-uchoa",
+    tabIndex: 0,
     name: "Jardim Uchôa - Recife",
-    center: [-8.088, -34.938],
+    shortTitle: "Jardim Uchôa",
+    subtitle: "Recife • Areias",
+    center: [-8.099, -34.937],
     zoom: 15,
     datasetUrl: "data/jardim-uchoa.json",
     kmlUrl: "data/jardim-uchoa.kml",
-    kmlOptional: true
+    kmlOptional: true,
+    summaryPills: ["Recife / PE", "Bairro Areias", "VGI Participativo"],
+    summaryText:
+      "Mapeamento participativo realizado em Jardim Uchôa (bairro de Areias, Recife/PE), integrando a percepção dos moradores sobre pontos críticos de alagamento e transbordamento de canais, demandas urgentes de drenagem, saúde e infraestrutura, além das potencialidades comunitárias que atuam como abrigos e redes de solidariedade em emergências.",
+    summaryThemes: ["tipo_observacao", "grau_risco"]
   },
   "nova-descoberta": {
     id: "nova-descoberta",
+    tabIndex: 1,
     name: "Nova Descoberta - Recife",
+    shortTitle: "Nova Descoberta",
+    subtitle: "Recife • RPA 03",
     center: [-8.000, -34.925],
     zoom: 15,
     datasetUrl: "data/nova-descoberta.json",
     kmlUrl: "data/nova-descoberta.kml",
-    kmlOptional: false
+    kmlOptional: false,
+    summaryPills: ["RPA 03", "~1,83 km²", "28.697 hab.", "11.904 domicílios"],
+    summaryText:
+      "Localizado na Região Político-Administrativa 03 (RPA 03) do Recife, o bairro de Nova Descoberta possui área oficial aproximada de 1,83 km², 28.697 habitantes e 11.904 domicílios (IBGE). Os registros participativos monitoram pontos recorrentes de inundações e enxurradas, classificando altura máxima da água, tempo de subida, impactos e frequência para subsidiar planos comunitários de prevenção.",
+    summaryThemes: ["altura_agua", "frequencia"]
   },
   "dois-carneiros": {
     id: "dois-carneiros",
+    tabIndex: 2,
     name: "Dois Carneiros - Jaboatão",
+    shortTitle: "Dois Carneiros",
+    subtitle: "Jaboatão",
     center: [-8.114, -34.958],
     zoom: 14,
     datasetUrl: "data/dois-carneiros.json",
     kmlUrl: "data/dois-carneiros.kml",
-    kmlOptional: true
+    kmlOptional: true,
+    summaryPills: ["Jaboatão dos Guararapes / PE", "Encostas e Alagamentos", "Oficinas Locais"],
+    summaryText:
+      "Mapeamento colaborativo em Dois Carneiros (Vila Dois Carneiros, Alto Dois Carneiros e entorno em Jaboatão dos Guararapes/PE), reunindo apontamentos comunitários sobre áreas de deslizamento de barreiras, alagamentos, saneamento, iluminação pública, demandas prioritárias de contenção e forças comunitárias como escolas, cozinhas solidárias e associações de moradores.",
+    summaryThemes: ["tipo_apontamento", "tema_especifico"]
   }
 };
 
@@ -57,11 +76,12 @@ let currentPhotoDataUrl = "";
 let toastTimer = null;
 let activityBannerDismissed = false;
 let boundaryLoadToken = 0;
+let hexaclimaLoaded = false;
 
 // Estado do Modo Posicionar Pino
 let isPinModeActive = false;
 let draftPinMarker = null;
-let selectedPinCoords = null; // { lat, lng }
+let selectedPinCoords = null;
 
 // ============================================================================
 // INICIALIZAÇÃO
@@ -69,6 +89,8 @@ let selectedPinCoords = null; // { lat, lng }
 document.addEventListener("DOMContentLoaded", () => {
   initWelcomeModal();
   initNavigation();
+  initHexaClimaOverlay();
+  initSummaryModal();
   initMap();
   initMapControls();
   initThemeSelectorsAndLegend();
@@ -76,8 +98,8 @@ document.addEventListener("DOMContentLoaded", () => {
   initPinPlacementMode();
   initRegisterModal();
 
-  // Ativa a comunidade inicial (Jardim Uchôa - Recife)
-  activateCommunity(activeCommunityId, { silentToast: true });
+  // Ativa a comunidade inicial sem flyTo brusco na primeira carga
+  activateCommunity(activeCommunityId, { silentToast: true, animateCamera: false });
 });
 
 function isAppsScriptConfigured() {
@@ -123,8 +145,34 @@ function initWelcomeModal() {
 }
 
 // ============================================================================
-// NAVEGAÇÃO MULTI-COMUNIDADE + BOTÕES SOBRE / VOLTAR NO CABEÇALHO
+// CARD FLUTUANTE DO TOPO + NAVEGAÇÃO MULTI-COMUNIDADE
 // ============================================================================
+function updateHeaderForCommunity(comm, animate = true) {
+  const infoGroup = document.getElementById("header-community-info");
+  const titleEl = document.getElementById("header-title");
+  const regionEl = document.getElementById("header-region");
+  const statusEl = document.getElementById("header-status-text");
+
+  if (titleEl) titleEl.textContent = comm.shortTitle;
+  if (regionEl) regionEl.textContent = comm.subtitle;
+  if (statusEl) statusEl.textContent = "Ativo";
+
+  if (animate && infoGroup) {
+    infoGroup.classList.remove("swap-anim");
+    void infoGroup.offsetWidth; // força reflow para reiniciar animação
+    infoGroup.classList.add("swap-anim");
+  }
+}
+
+function updateNavIndicator(tabIndex, visible = true) {
+  const indicator = document.getElementById("nav-active-indicator");
+  if (!indicator) return;
+  indicator.classList.toggle("hidden-bar", !visible);
+  if (visible && Number.isFinite(tabIndex)) {
+    indicator.style.transform = `translateX(${tabIndex * 100}%)`;
+  }
+}
+
 function showSobreView() {
   if (isPinModeActive) {
     exitPinMode();
@@ -133,37 +181,46 @@ function showSobreView() {
   document.getElementById("tab-mapa")?.classList.remove("active");
   document.getElementById("tab-sobre")?.classList.add("active");
 
-  document.getElementById("header-title").textContent = "Sobre o RedeRisco";
-  document.getElementById("btn-open-sobre")?.classList.add("hidden");
+  const titleEl = document.getElementById("header-title");
+  const regionEl = document.getElementById("header-region");
+  if (titleEl) titleEl.textContent = "Sobre o RedeRisco";
+  if (regionEl) regionEl.textContent = "GEOTEC • PPGEO • UFPE";
+
+  document.getElementById("btn-open-hexaclima")?.classList.add("hidden");
   document.getElementById("btn-refresh-points")?.classList.add("hidden");
+  document.getElementById("btn-open-sobre")?.classList.add("hidden");
   document.getElementById("btn-back-to-map")?.classList.remove("hidden");
 
   document.querySelectorAll(".nav-btn").forEach((b) => {
     b.classList.remove("active");
     b.setAttribute("aria-selected", "false");
   });
+  updateNavIndicator(0, false);
 }
 
 function showMapView(communityId) {
   const targetCommId = communityId || activeCommunityId;
+  const targetComm = COMMUNITIES[targetCommId] || getActiveCommunity();
 
   document.getElementById("tab-sobre")?.classList.remove("active");
   document.getElementById("tab-mapa")?.classList.add("active");
 
   document.getElementById("btn-back-to-map")?.classList.add("hidden");
-  document.getElementById("btn-open-sobre")?.classList.remove("hidden");
+  document.getElementById("btn-open-hexaclima")?.classList.remove("hidden");
   document.getElementById("btn-refresh-points")?.classList.remove("hidden");
+  document.getElementById("btn-open-sobre")?.classList.remove("hidden");
 
   document.querySelectorAll(".nav-btn").forEach((b) => {
     const isActive = b.dataset.community === targetCommId;
     b.classList.toggle("active", isActive);
     b.setAttribute("aria-selected", String(isActive));
   });
+  updateNavIndicator(targetComm.tabIndex, true);
 
   if (targetCommId !== activeCommunityId) {
-    activateCommunity(targetCommId, { silentToast: true });
+    activateCommunity(targetCommId, { silentToast: true, animateCamera: true });
   } else {
-    document.getElementById("header-title").textContent = getActiveCommunity().name;
+    updateHeaderForCommunity(targetComm, true);
   }
 
   if (map) {
@@ -186,50 +243,209 @@ function initNavigation() {
     });
   });
 
-  if (openSobreBtn) {
-    openSobreBtn.addEventListener("click", showSobreView);
-  }
-  if (backHeaderBtn) {
-    backHeaderBtn.addEventListener("click", () => showMapView(activeCommunityId));
-  }
-  if (backCardBtn) {
-    backCardBtn.addEventListener("click", () => showMapView(activeCommunityId));
-  }
+  openSobreBtn?.addEventListener("click", showSobreView);
+  backHeaderBtn?.addEventListener("click", () => showMapView(activeCommunityId));
+  backCardBtn?.addEventListener("click", () => showMapView(activeCommunityId));
 }
 
-function activateCommunity(communityId, { silentToast = true } = {}) {
+function activateCommunity(communityId, { silentToast = true, animateCamera = true } = {}) {
   const comm = COMMUNITIES[communityId] || COMMUNITIES["jardim-uchoa"];
   activeCommunityId = comm.id;
   activeThemeId = window.FormatRules.getDefaultThemeId(activeCommunityId);
   activeRuleFilter = "Todos";
   activityBannerDismissed = false;
 
-  // Atualiza cabeçalho com o nome da comunidade ativa
-  const headerTitle = document.getElementById("header-title");
-  if (headerTitle) {
-    headerTitle.textContent = comm.name;
-  }
+  updateHeaderForCommunity(comm, animateCamera);
+  updateNavIndicator(comm.tabIndex, true);
 
-  // Fecha menu de filtros e modo pino ao trocar de comunidade
   if (isPinModeActive) {
     exitPinMode();
   }
   document.getElementById("layers-panel")?.classList.add("hidden");
   document.getElementById("btn-toggle-layers-panel")?.setAttribute("aria-expanded", "false");
 
-  // Atualiza seletores de legenda, legenda compacta e chips de filtro
   populateThemeSelectors();
   renderLegendAndFilterPills();
   updateFilterBadge();
 
-  // Centraliza o mapa na comunidade ativa
   if (map) {
-    map.setView(comm.center, comm.zoom);
+    if (animateCamera) {
+      map.flyTo(comm.center, comm.zoom, { duration: 0.8, easeLinearity: 0.25 });
+    } else {
+      map.setView(comm.center, comm.zoom);
+    }
   }
 
-  // Carrega apenas o contorno KML da comunidade ativa e o respectivo dataset
-  loadCommunityBoundary(comm);
+  loadCommunityBoundary(comm, animateCamera);
   loadRiskPoints({ silentIfUnconfigured: silentToast });
+}
+
+// ============================================================================
+// INTEGRAÇÃO HEXACLIMA DENTRO DO APP (TELA CHEIA COM IFRAME)
+// ============================================================================
+function initHexaClimaOverlay() {
+  const openBtn = document.getElementById("btn-open-hexaclima");
+  const closeBtn = document.getElementById("btn-close-hexaclima");
+  const overlay = document.getElementById("hexaclima-overlay");
+  const iframe = document.getElementById("hexaclima-iframe");
+  const loader = document.getElementById("hexaclima-loader");
+  const extLink = document.getElementById("btn-hexaclima-external");
+
+  if (!openBtn || !overlay || !iframe) return;
+
+  if (extLink) {
+    extLink.href = HEXACLIMA_URL;
+  }
+
+  iframe.addEventListener("load", () => {
+    if (loader) loader.classList.add("hidden");
+  });
+
+  openBtn.addEventListener("click", () => {
+    document.body.classList.add("hexaclima-open");
+    overlay.classList.remove("closing", "hidden");
+    if (!hexaclimaLoaded) {
+      if (loader) loader.classList.remove("hidden");
+      iframe.src = HEXACLIMA_URL;
+      hexaclimaLoaded = true;
+      setTimeout(() => {
+        if (loader) loader.classList.add("hidden");
+      }, 6500);
+    }
+  });
+
+  closeBtn?.addEventListener("click", () => {
+    overlay.classList.add("closing");
+    setTimeout(() => {
+      overlay.classList.add("hidden");
+      overlay.classList.remove("closing");
+      document.body.classList.remove("hexaclima-open");
+    }, 260);
+  });
+}
+
+// ============================================================================
+// MODAL DE RESUMO DA COMUNIDADE (TEXTUAL + DADOS DINÂMICOS COM FORMAT RULES)
+// ============================================================================
+function initSummaryModal() {
+  const openBtn = document.getElementById("btn-open-summary");
+  const closeBtn = document.getElementById("btn-close-summary");
+  const modal = document.getElementById("summary-modal");
+  if (!openBtn || !modal) return;
+
+  openBtn.addEventListener("click", () => {
+    renderCommunitySummary();
+    modal.classList.remove("hidden");
+  });
+
+  const closeModal = () => modal.classList.add("hidden");
+  closeBtn?.addEventListener("click", closeModal);
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closeModal();
+  });
+}
+
+function renderCommunitySummary() {
+  const comm = getActiveCommunity();
+  const titleEl = document.getElementById("summary-modal-title");
+  const subtitleEl = document.getElementById("summary-modal-subtitle");
+  const pillsEl = document.getElementById("summary-territory-pills");
+  const textEl = document.getElementById("summary-textual-content");
+  const kpiEl = document.getElementById("summary-kpi-grid");
+  const chartsEl = document.getElementById("summary-charts-container");
+
+  if (titleEl) titleEl.textContent = `Resumo — ${comm.shortTitle}`;
+  if (subtitleEl) subtitleEl.textContent = `${comm.name} (${comm.subtitle})`;
+
+  // Metadados territoriais
+  if (pillsEl) {
+    pillsEl.innerHTML = "";
+    (comm.summaryPills || []).forEach((label) => {
+      const span = document.createElement("span");
+      span.className = "territory-pill";
+      span.textContent = label;
+      pillsEl.appendChild(span);
+    });
+  }
+
+  if (textEl) {
+    textEl.textContent = comm.summaryText || "";
+  }
+
+  // Cálculos dinâmicos dos registros carregados
+  const total = allPoints.length;
+  const validPoints = allPoints.filter(
+    (p) => Number.isFinite(parseFloat(p.latitude)) && Number.isFinite(parseFloat(p.longitude))
+  );
+  const validCount = validPoints.length;
+  const manualCount = Math.max(0, total - validCount);
+
+  if (kpiEl) {
+    kpiEl.innerHTML = `
+      <div class="summary-kpi-card">
+        <span class="summary-kpi-value">${total}</span>
+        <span class="summary-kpi-label">Total de registros</span>
+      </div>
+      <div class="summary-kpi-card">
+        <span class="summary-kpi-value" style="color:#15803d">${validCount}</span>
+        <span class="summary-kpi-label">No mapa (validados)</span>
+      </div>
+      <div class="summary-kpi-card">
+        <span class="summary-kpi-value" style="color:${manualCount > 0 ? "#c2410c" : "#64748b"}">${manualCount}</span>
+        <span class="summary-kpi-label">Revisão manual</span>
+      </div>
+    `;
+  }
+
+  // Barras horizontais coloridas usando as regras oficiais de www/formatRules.js
+  if (chartsEl && window.FormatRules) {
+    chartsEl.innerHTML = "";
+    const themesToDisplay = comm.summaryThemes || [window.FormatRules.getDefaultThemeId(comm.id)];
+
+    themesToDisplay.forEach((themeId) => {
+      const themeDef = window.FormatRules.getThemeDefinition(comm.id, themeId);
+      const legendItems = window.FormatRules.getLegendItems(comm.id, themeId);
+      const counts = {};
+      legendItems.forEach((item) => {
+        counts[item.id] = 0;
+      });
+
+      allPoints.forEach((pt) => {
+        const rule = window.FormatRules.resolveRule(pt, comm.id, themeId);
+        if (counts[rule.id] !== undefined) {
+          counts[rule.id] += 1;
+        }
+      });
+
+      const groupDiv = document.createElement("div");
+      groupDiv.className = "summary-chart-group";
+
+      let groupHtml = `<h4 class="summary-chart-title">${escapeHtml(themeDef.label)}</h4>`;
+      legendItems.forEach((item) => {
+        const count = counts[item.id] || 0;
+        const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+        const barWidth = total > 0 ? Math.max(count > 0 ? 4 : 0, (count / total) * 100) : 0;
+
+        groupHtml += `
+          <div class="summary-bar-row">
+            <div class="summary-bar-header">
+              <span class="summary-bar-label">
+                <span class="summary-bar-dot" style="background:${item.color}"></span>
+                <span>${escapeHtml(item.label)}</span>
+              </span>
+              <span>${count} (${pct}%)</span>
+            </div>
+            <div class="summary-bar-track">
+              <div class="summary-bar-fill" style="width:${barWidth.toFixed(1)}%; background:${item.color}"></div>
+            </div>
+          </div>
+        `;
+      });
+
+      groupDiv.innerHTML = groupHtml;
+      chartsEl.appendChild(groupDiv);
+    });
+  }
 }
 
 // ============================================================================
@@ -261,12 +477,8 @@ function initThemeSelectorsAndLegend() {
     renderRiskPoints();
   };
 
-  if (menuSelect) {
-    menuSelect.addEventListener("change", () => onThemeChange(menuSelect.value));
-  }
-  if (legendSelect) {
-    legendSelect.addEventListener("change", () => onThemeChange(legendSelect.value));
-  }
+  menuSelect?.addEventListener("change", () => onThemeChange(menuSelect.value));
+  legendSelect?.addEventListener("change", () => onThemeChange(legendSelect.value));
 }
 
 function populateThemeSelectors() {
@@ -296,11 +508,8 @@ function renderLegendAndFilterPills() {
   const themeDef = window.FormatRules.getThemeDefinition(activeCommunityId, activeThemeId);
   const items = window.FormatRules.getLegendItems(activeCommunityId, activeThemeId);
 
-  // Atualiza título e itens da legenda compacta no mapa
   const titleEl = document.getElementById("legend-title");
-  if (titleEl) {
-    titleEl.textContent = themeDef.label;
-  }
+  if (titleEl) titleEl.textContent = themeDef.label;
 
   const legendList = document.getElementById("legend-items");
   if (legendList) {
@@ -315,7 +524,6 @@ function renderLegendAndFilterPills() {
     });
   }
 
-  // Atualiza chips de filtro no painel "Legenda e Filtros"
   const filtersContainer = document.getElementById("category-filters");
   if (filtersContainer) {
     filtersContainer.innerHTML = "";
@@ -458,7 +666,12 @@ function initMapControls() {
     .getElementById("btn-layer-satellite")
     .addEventListener("click", () => setBaseLayer("satellite"));
 
-  document.getElementById("btn-refresh-points").addEventListener("click", () => {
+  // Botão atualizar com rotação suave 360° ao clicar
+  const refreshBtn = document.getElementById("btn-refresh-points");
+  refreshBtn.addEventListener("click", () => {
+    refreshBtn.classList.remove("spin-once");
+    void refreshBtn.offsetWidth;
+    refreshBtn.classList.add("spin-once");
     loadRiskPoints({ silentIfUnconfigured: false });
   });
 
@@ -487,7 +700,6 @@ function initMapControls() {
     }
   });
 
-  // Filtros dinâmicos no painel "Legenda e Filtros"
   document.getElementById("category-filters").addEventListener("click", (event) => {
     const pill = event.target.closest(".filter-pill");
     if (!pill) return;
@@ -500,7 +712,6 @@ function initMapControls() {
     renderRiskPoints();
   });
 
-  // Centralizar no GPS atual
   document.getElementById("btn-locate-me").addEventListener("click", async () => {
     showToast("Localizando seu GPS...");
     try {
@@ -521,7 +732,7 @@ function initMapControls() {
           .addTo(map);
       }
 
-      map.setView(latLng, 16);
+      map.flyTo(latLng, 16, { duration: 0.8 });
 
       if (isPinModeActive) {
         placeOrMoveDraftPin(L.latLng(coords.latitude, coords.longitude));
@@ -562,7 +773,7 @@ function showToast(message, isError = false, durationMs = 2600) {
 }
 
 // ============================================================================
-// PINOS ESTILO GOTA CONECTADOS AO MOTOR DE FORMAT RULES (www/formatRules.js)
+// PINOS ESTILO GOTA CONECTADOS AO MOTOR DE FORMAT RULES
 // ============================================================================
 function getPinIconForRule(rule, isDraft = false) {
   const width = isDraft ? 42 : 34;
@@ -592,13 +803,8 @@ function initPinPlacementMode() {
   const cancelBtn = document.getElementById("btn-pin-cancel");
   const confirmBtn = document.getElementById("btn-pin-confirm");
 
-  fabBtn.addEventListener("click", () => {
-    enterPinMode();
-  });
-
-  cancelBtn.addEventListener("click", () => {
-    exitPinMode();
-  });
+  fabBtn.addEventListener("click", enterPinMode);
+  cancelBtn.addEventListener("click", exitPinMode);
 
   confirmBtn.addEventListener("click", () => {
     if (!draftPinMarker) return;
@@ -613,13 +819,13 @@ function enterPinMode() {
   if (!map) return;
   isPinModeActive = true;
 
-  document.getElementById("layers-panel").classList.add("hidden");
-  document.getElementById("btn-toggle-layers-panel").setAttribute("aria-expanded", "false");
+  document.getElementById("layers-panel")?.classList.add("hidden");
+  document.getElementById("btn-toggle-layers-panel")?.setAttribute("aria-expanded", "false");
 
-  document.getElementById("btn-start-pin-mode").classList.add("hidden");
-  document.getElementById("map-legend").classList.add("hidden");
+  document.getElementById("btn-start-pin-mode")?.classList.add("hidden");
+  document.getElementById("bottomleft-stack")?.classList.add("hidden");
   document.getElementById("btn-locate-me").style.bottom = "116px";
-  document.getElementById("pin-mode-bar").classList.remove("hidden");
+  document.getElementById("pin-mode-bar")?.classList.remove("hidden");
 
   placeOrMoveDraftPin(map.getCenter());
 }
@@ -644,9 +850,9 @@ function exitPinMode() {
     draftPinMarker = null;
   }
 
-  document.getElementById("pin-mode-bar").classList.add("hidden");
-  document.getElementById("btn-start-pin-mode").classList.remove("hidden");
-  document.getElementById("map-legend").classList.remove("hidden");
+  document.getElementById("pin-mode-bar")?.classList.add("hidden");
+  document.getElementById("btn-start-pin-mode")?.classList.remove("hidden");
+  document.getElementById("bottomleft-stack")?.classList.remove("hidden");
   document.getElementById("btn-locate-me").style.bottom = "";
 }
 
@@ -687,7 +893,7 @@ async function loadRiskPoints({ silentIfUnconfigured = false } = {}) {
         (p) => Number.isFinite(parseFloat(p.latitude)) && Number.isFinite(parseFloat(p.longitude))
       ).length;
       if (!silentIfUnconfigured) {
-        showToast(`${comm.name}: ${validCount} de ${allPoints.length} pontos no mapa.`, false, 2200);
+        showToast(`${comm.shortTitle}: ${validCount} de ${allPoints.length} pontos no mapa.`, false, 2200);
       }
     } else {
       showToast(`${allPoints.length} ocorrência(s) carregada(s).`, false, 1800);
@@ -703,7 +909,6 @@ function renderRiskPoints() {
   if (!pointsLayerGroup || !window.FormatRules) return;
   pointsLayerGroup.clearLayers();
 
-  // Separa suavemente pinos que compartilham a mesma coordenada para que todos fiquem clicáveis
   const coordBuckets = {};
 
   allPoints.forEach((point) => {
@@ -768,9 +973,8 @@ function normalizeDrivePhotoLinks(rawUrl, rawOriginalUrl) {
     const fileId = idMatch[1];
     return {
       thumbUrl: `https://drive.google.com/thumbnail?id=${fileId}&sz=w600`,
-      fullUrl: orig && orig.startsWith("http")
-        ? orig
-        : `https://drive.google.com/file/d/${fileId}/view`
+      fullUrl:
+        orig && orig.startsWith("http") ? orig : `https://drive.google.com/file/d/${fileId}/view`
     };
   }
 
@@ -801,7 +1005,6 @@ function buildPointPopup(point, rule, lat, lng) {
   }
 
   if (activeCommunityId === "jardim-uchoa") {
-    // Exibe apenas os campos preenchidos de Jardim Uchôa
     html += appendFieldHtml("Tipo", point.tipo_observacao);
     html += appendFieldHtml("Problema principal", point.problema_principal);
     html += appendFieldHtml("Grau de risco", point.grau_risco);
@@ -813,12 +1016,10 @@ function buildPointPopup(point, rule, lat, lng) {
     html += appendFieldHtml("Descrição / Memória", point.descricao);
     html += appendFieldHtml("Mais informações", point.mais_informacoes);
   } else if (activeCommunityId === "dois-carneiros") {
-    // Exibe apenas os campos preenchidos de Dois Carneiros - Jaboatão
     html += appendFieldHtml("Tipo de apontamento", point.tipo_apontamento);
     html += appendFieldHtml("Apontamento específico", point.apontamento);
     html += appendFieldHtml("Detalhes adicionais", point.descricao);
   } else {
-    // Campos de Nova Descoberta / genéricos
     html += appendFieldHtml("Altura da água", point.altura_agua);
     html += appendFieldHtml("Tempo de subida", point.tempo_subida);
     html += appendFieldHtml("Impacto", point.impacto);
@@ -848,11 +1049,10 @@ function buildPointPopup(point, rule, lat, lng) {
 // ============================================================================
 // CONTORNO KML POR COMUNIDADE (CARREGADO AUTOMATICAMENTE NO MAPA)
 // ============================================================================
-async function loadCommunityBoundary(comm) {
+async function loadCommunityBoundary(comm, animateCamera = true) {
   if (!map) return;
   const token = ++boundaryLoadToken;
 
-  // Remove o contorno anterior imediatamente ao trocar de comunidade
   if (boundaryLayer && map.hasLayer(boundaryLayer)) {
     map.removeLayer(boundaryLayer);
     boundaryLayer = null;
@@ -862,23 +1062,16 @@ async function loadCommunityBoundary(comm) {
 
   try {
     const response = await fetch(comm.kmlUrl, { cache: "no-store" });
-    if (!response.ok) {
-      // Silencioso para KML opcional (ex.: jardim-uchoa.kml se ainda não adicionado)
-      return;
-    }
+    if (!response.ok) return;
 
     const kmlText = await response.text();
     if (token !== boundaryLoadToken) return;
 
     const xml = new DOMParser().parseFromString(kmlText, "text/xml");
-    if (xml.querySelector("parsererror")) {
-      return;
-    }
+    if (xml.querySelector("parsererror")) return;
 
     const geojson = kmlToGeoJSON(xml);
-    if (!geojson || !geojson.features || geojson.features.length === 0) {
-      return;
-    }
+    if (!geojson || !geojson.features || geojson.features.length === 0) return;
 
     boundaryLayer = L.geoJSON(geojson, {
       interactive: false,
@@ -893,7 +1086,11 @@ async function loadCommunityBoundary(comm) {
     try {
       const bounds = boundaryLayer.getBounds();
       if (bounds && bounds.isValid()) {
-        map.fitBounds(bounds, { padding: [36, 36], maxZoom: 16 });
+        if (animateCamera) {
+          map.flyToBounds(bounds, { padding: [46, 46], maxZoom: 16, duration: 0.8 });
+        } else {
+          map.fitBounds(bounds, { padding: [46, 46], maxZoom: 16 });
+        }
       }
     } catch (_) {
       // Mantém centro padrão da comunidade
@@ -1009,9 +1206,7 @@ async function getCurrentPosition() {
       if (perms.location !== "granted" && perms.coarseLocation !== "granted") {
         await capGeo.requestPermissions();
       }
-    } catch (_) {
-      // Ignora em ambientes web
-    }
+    } catch (_) {}
 
     const pos = await capGeo.getCurrentPosition({
       enableHighAccuracy: true,
@@ -1068,9 +1263,7 @@ async function capturePhoto(source) {
       return;
     } catch (err) {
       const msg = String(err?.message || err || "");
-      if (msg.toLowerCase().includes("cancel")) {
-        return;
-      }
+      if (msg.toLowerCase().includes("cancel")) return;
     }
   }
 
