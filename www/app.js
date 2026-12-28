@@ -1,9 +1,11 @@
 // ============================================================================
 // CONFIGURAÇÃO DO BACKEND E INTEGRAÇÕES EXTERNAS
 // ============================================================================
-const APPS_SCRIPT_URL = "COLE_AQUI_A_URL_DO_SEU_GOOGLE_APPS_SCRIPT";
+const APPS_SCRIPT_URL =
+  "https://script.google.com/macros/s/AKfycbycFhhdIwkApzStAD7uskt6VFSWLAG9xor95ZUufK9pnkt6HFoqhktCAPMxwwWPLcWpNw/exec";
 const HEXACLIMA_URL = "https://hexacloud.com.br/dashboard/?session=GEOTEC";
 const OPEN_METEO_API_URL = "https://api.open-meteo.com/v1/forecast";
+const CLOUD_CACHE_TTL_MS = 2 * 60 * 1000;
 
 // ============================================================================
 // CONTROLE ADMINISTRATIVO DO STATUS DO CICLO (SOMENTE EDIÇÃO PELO ADMIN)
@@ -109,6 +111,7 @@ let hexaclimaLoaded = false;
 const kmlGeoJsonCache = {};
 const localDatasetCache = {};
 const weatherCache = {};
+let cloudSheetCache = { fetchedAt: 0, points: null };
 let pendingRenderAfterMove = null;
 let isSyncingOfflineQueue = false;
 
@@ -1299,14 +1302,119 @@ function exitPinMode() {
 // ============================================================================
 // CARREGAMENTO DOS PONTOS POR COMUNIDADE
 // ============================================================================
+function inferCommunityIdFromLabel(rawName) {
+  const s = String(rawName || "").toLowerCase();
+  if (s.includes("jardim") || s.includes("uchoa") || s.includes("uchôa")) return "jardim-uchoa";
+  if (s.includes("dois") || s.includes("carneiros") || s.includes("jaboatao") || s.includes("jaboatão")) {
+    return "dois-carneiros";
+  }
+  if (s.includes("nova") || s.includes("descoberta")) return "nova-descoberta";
+  return "";
+}
+
+/**
+ * Mescla a base rica local da comunidade com atualizações ao vivo do Google Sheets
+ * (Status do Ciclo, curadoria de GPS, confirmações comunitárias e novos relatos).
+ */
+function mergeLocalAndCloudPoints(localList, cloudAll, comm) {
+  const mergedById = new Map();
+  const baseList = Array.isArray(localList) ? localList : [];
+
+  baseList.forEach((pt, idx) => {
+    const id = String(pt.id || `${comm.id}-${idx + 1}`);
+    mergedById.set(id, Object.assign({}, pt, { id }));
+  });
+
+  if (Array.isArray(cloudAll)) {
+    cloudAll.forEach((cPt) => {
+      if (!cPt) return;
+      const inferred = inferCommunityIdFromLabel(cPt.comunidade);
+      const id = String(cPt.id || "").trim();
+      const belongsHere = inferred ? inferred === comm.id : id && mergedById.has(id);
+      if (!belongsHere) return;
+
+      const existing = id ? mergedById.get(id) : null;
+      if (existing) {
+        const cLat = parseFloat(cPt.latitude);
+        const cLng = parseFloat(cPt.longitude);
+        mergedById.set(
+          id,
+          Object.assign({}, existing, {
+            status_ciclo: cPt.status_ciclo || existing.status_ciclo || "Registrado",
+            geo_status: cPt.geo_status || existing.geo_status,
+            latitude: Number.isFinite(cLat) ? cLat : existing.latitude,
+            longitude: Number.isFinite(cLng) ? cLng : existing.longitude,
+            confirmacoes:
+              cPt.confirmacoes !== undefined && cPt.confirmacoes !== null
+                ? Number(cPt.confirmacoes)
+                : existing.confirmacoes,
+            foto_url: cPt.foto_url || existing.foto_url
+          })
+        );
+      } else {
+        mergedById.set(id || `cloud-${mergedById.size + 1}`, Object.assign({}, cPt));
+      }
+    });
+  }
+
+  return Array.from(mergedById.values());
+}
+
+async function fetchLocalCommunityDataset(comm, forceRefresh = false) {
+  if (!forceRefresh && localDatasetCache[comm.id]) {
+    return localDatasetCache[comm.id];
+  }
+  try {
+    const res = await fetch(comm.datasetUrl, {
+      method: "GET",
+      cache: forceRefresh ? "no-store" : "default"
+    });
+    if (!res.ok) return [];
+    const payload = await res.json();
+    const list = Array.isArray(payload) ? payload : payload.data || payload.points || [];
+    localDatasetCache[comm.id] = list;
+    return list;
+  } catch (_) {
+    return localDatasetCache[comm.id] || [];
+  }
+}
+
+async function fetchCloudSheetData(forceRefresh = false) {
+  if (!isAppsScriptConfigured()) return null;
+  if (
+    !forceRefresh &&
+    cloudSheetCache.points &&
+    Date.now() - cloudSheetCache.fetchedAt < CLOUD_CACHE_TTL_MS
+  ) {
+    return cloudSheetCache.points;
+  }
+  try {
+    const res = await fetch(APPS_SCRIPT_URL, { method: "GET", cache: "no-store" });
+    if (!res.ok) return cloudSheetCache.points;
+    const payload = await res.json();
+    const list = Array.isArray(payload) ? payload : payload.data || payload.points || [];
+    if (payload && payload.confirmacoes && typeof payload.confirmacoes === "object") {
+      serverConfirmationCounts = Object.assign({}, serverConfirmationCounts, payload.confirmacoes);
+    }
+    cloudSheetCache = { fetchedAt: Date.now(), points: list };
+    return list;
+  } catch (_) {
+    return cloudSheetCache.points;
+  }
+}
+
 async function loadRiskPoints({ silentIfUnconfigured = false, deferRender = false, forceRefresh = false } = {}) {
   const refreshBtn = document.getElementById("btn-refresh-points");
   const comm = getActiveCommunity();
-  const isLocalMode = !isAppsScriptConfigured();
 
-  // Usa cache em memória para trocas instantâneas entre comunidades
-  if (isLocalMode && !forceRefresh && localDatasetCache[comm.id]) {
-    allPoints = mergeOfflinePointsForCommunity(localDatasetCache[comm.id], comm);
+  // Troca instantânea em cache quando ambos já estão carregados
+  if (
+    !forceRefresh &&
+    localDatasetCache[comm.id] &&
+    (!isAppsScriptConfigured() || (cloudSheetCache.points && Date.now() - cloudSheetCache.fetchedAt < CLOUD_CACHE_TTL_MS))
+  ) {
+    const merged = mergeLocalAndCloudPoints(localDatasetCache[comm.id], cloudSheetCache.points, comm);
+    allPoints = mergeOfflinePointsForCommunity(merged, comm);
     if (!deferRender) renderRiskPoints();
     checkHighActivityAlert(allPoints);
     return;
@@ -1315,42 +1423,23 @@ async function loadRiskPoints({ silentIfUnconfigured = false, deferRender = fals
   refreshBtn.classList.add("spinning");
 
   try {
-    const url = isLocalMode ? comm.datasetUrl : APPS_SCRIPT_URL;
-    const response = await fetch(url, {
-      method: "GET",
-      cache: forceRefresh ? "no-store" : "default"
-    });
-
-    if (!response.ok) {
-      throw new Error("HTTP " + response.status);
-    }
-
-    const payload = await response.json();
-    const list = Array.isArray(payload) ? payload : payload.data || payload.points || [];
-
-    if (payload && payload.confirmacoes && typeof payload.confirmacoes === "object") {
-      serverConfirmationCounts = Object.assign({}, serverConfirmationCounts, payload.confirmacoes);
-    }
-
-    if (isLocalMode) {
-      localDatasetCache[comm.id] = list;
-    }
+    const [localList, cloudAll] = await Promise.all([
+      fetchLocalCommunityDataset(comm, forceRefresh),
+      fetchCloudSheetData(forceRefresh)
+    ]);
 
     if (comm.id !== activeCommunityId) return;
 
-    allPoints = mergeOfflinePointsForCommunity(list, comm);
+    const merged = mergeLocalAndCloudPoints(localList, cloudAll, comm);
+    allPoints = mergeOfflinePointsForCommunity(merged, comm);
     if (!deferRender) renderRiskPoints();
     checkHighActivityAlert(allPoints);
 
-    if (isLocalMode) {
+    if (!silentIfUnconfigured) {
       const validCount = allPoints.filter(
         (p) => Number.isFinite(parseFloat(p.latitude)) && Number.isFinite(parseFloat(p.longitude))
       ).length;
-      if (!silentIfUnconfigured) {
-        showToast(`${comm.shortTitle}: ${validCount} de ${allPoints.length} pontos no mapa.`, false, 2200);
-      }
-    } else {
-      showToast(`${allPoints.length} ocorrência(s) carregada(s).`, false, 1800);
+      showToast(`${comm.shortTitle}: ${validCount} ponto(s) sincronizado(s).`, false, 2000);
     }
   } catch (err) {
     showToast("Falha ao carregar pontos: " + err.message, true, 3200);

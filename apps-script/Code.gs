@@ -12,6 +12,9 @@
 
 const SHEET_NAME = "Ocorrencias";
 const CONFIRMATIONS_SHEET_NAME = "Confirmacoes";
+const AUDIT_LOG_SHEET_NAME = "AuditLog";
+const BACKUP_FOLDER_NAME = "RedeRisco_Backups";
+const MAX_BACKUPS_TO_KEEP = 30;
 const DRIVE_FOLDER_ID = "COLE_AQUI_O_ID_DA_PASTA_DO_GOOGLE_DRIVE";
 const DEFAULT_FOLDER_NAME = "RedeRisco_Fotos";
 const ALERTA_EMAIL = "COLE_AQUI_SEU_EMAIL@EXEMPLO.COM";
@@ -23,6 +26,24 @@ const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
 const MAX_REQUESTS_PER_DEVICE_WINDOW = 10;
 const MAX_GLOBAL_REQUESTS_WINDOW = 60;
 const RATE_WINDOW_SECONDS = 600;
+const MAX_ADMIN_AUTH_FAILURES = 5;
+const ADMIN_LOCKOUT_SECONDS = 900;
+
+const ALLOWED_LIFECYCLE_STATUSES = [
+  "Registrado",
+  "Confirmado",
+  "Encaminhado",
+  "Resolvido"
+];
+
+const AUDIT_LOG_HEADERS = [
+  "Timestamp",
+  "Acao",
+  "Ponto_ID",
+  "Valor_Anterior",
+  "Valor_Novo",
+  "Observacao"
+];
 
 const ALLOWED_CATEGORIES = [
   "Deslizamento",
@@ -255,6 +276,41 @@ function doPost(e) {
     const deviceId = /^USR-[A-Z0-9]{6,16}$/.test(deviceIdRaw) ? deviceIdRaw : "";
     const deviceTypeRaw = String(data.device_type || "").trim();
     const deviceType = ["Android", "iOS", "Desktop"].indexOf(deviceTypeRaw) >= 0 ? deviceTypeRaw : "Desconhecido";
+
+    // Ações Administrativas Restritas (exigem ADMIN_TOKEN em Script Properties)
+    if (
+      data.action === "admin_auth" ||
+      data.action === "admin_list" ||
+      data.action === "admin_update_status" ||
+      data.action === "admin_update_coords" ||
+      data.action === "admin_bulk_import" ||
+      data.action === "admin_run_backup" ||
+      data.action === "admin_setup_backup_trigger"
+    ) {
+      verifyAdminTokenOrThrow_(data.admin_token);
+      if (data.action === "admin_auth") {
+        return jsonResponse_({ status: "ok", authenticated: true });
+      }
+      lock.waitLock(15000);
+      if (data.action === "admin_list") {
+        return handleAdminList_();
+      }
+      if (data.action === "admin_update_status") {
+        return handleAdminUpdateStatus_(data);
+      }
+      if (data.action === "admin_update_coords") {
+        return handleAdminUpdateCoords_(data);
+      }
+      if (data.action === "admin_bulk_import") {
+        return handleAdminBulkImport_(data);
+      }
+      if (data.action === "admin_run_backup") {
+        return jsonResponse_(runAutomatedBackup_("MANUAL_ADMIN"));
+      }
+      if (data.action === "admin_setup_backup_trigger") {
+        return jsonResponse_(setupDailyBackupTrigger_());
+      }
+    }
 
     // Ação de Validação Comunitária ("Eu confirmo")
     if (data.action === "confirmar") {
@@ -830,4 +886,640 @@ function jsonResponse_(payload) {
   return ContentService.createTextOutput(JSON.stringify(payload)).setMimeType(
     ContentService.MimeType.JSON
   );
+}
+
+// ============================================================================
+// ENDPOINTS ADMINISTRATIVOS RESTRITOS (DASHBOARD PRIVADO)
+// Configure a propriedade "ADMIN_TOKEN" em: Configurações do Projeto -> Propriedades do Script
+// ============================================================================
+function safeEqual_(a, b) {
+  const sa = String(a || "");
+  const sb = String(b || "");
+  if (sa.length === 0 || sa.length !== sb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sa.length; i++) {
+    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function verifyAdminTokenOrThrow_(providedToken) {
+  const expectedToken = getConfigProperty_("ADMIN_TOKEN", "");
+  if (!expectedToken) {
+    throw new Error("VALIDATION: ADMIN_TOKEN não configurado em Propriedades do Script no Apps Script.");
+  }
+
+  const cache = CacheService.getScriptCache();
+  const failKey = "admin_auth_failures";
+  const fails = Number(cache.get(failKey) || 0);
+  if (fails >= MAX_ADMIN_AUTH_FAILURES) {
+    throw new Error("VALIDATION: Acesso administrativo temporariamente bloqueado por excesso de tentativas. Aguarde 15 minutos.");
+  }
+
+  if (!safeEqual_(String(providedToken || "").trim(), expectedToken)) {
+    cache.put(failKey, String(fails + 1), ADMIN_LOCKOUT_SECONDS);
+    throw new Error("VALIDATION: Credencial administrativa inválida.");
+  }
+
+  cache.remove(failKey);
+}
+
+function getOrCreateAuditLogSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error("Planilha não vinculada ao Apps Script.");
+
+  let sheet = ss.getSheetByName(AUDIT_LOG_SHEET_NAME);
+  if (!sheet) sheet = ss.insertSheet(AUDIT_LOG_SHEET_NAME);
+
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(AUDIT_LOG_HEADERS);
+    sheet.getRange(1, 1, 1, AUDIT_LOG_HEADERS.length).setFontWeight("bold");
+  }
+  return sheet;
+}
+
+function appendAuditLog_(acao, pontoId, anterior, novo, obs) {
+  try {
+    const logSheet = getOrCreateAuditLogSheet_();
+    logSheet.appendRow([
+      new Date().toISOString(),
+      sanitizeSheetCell_(acao, 60),
+      sanitizeSheetCell_(pontoId, 80),
+      sanitizeSheetCell_(anterior, 120),
+      sanitizeSheetCell_(novo, 120),
+      sanitizeSheetCell_(obs || "", 300)
+    ]);
+  } catch (err) {
+    Logger.log("Falha ao gravar AuditLog: " + String(err));
+  }
+}
+
+function handleAdminList_() {
+  const sheet = getOrCreateSheet_();
+  const values = sheet.getDataRange().getValues();
+  const confirmCounts = getConfirmationCountsMap_();
+  const points = [];
+
+  if (values.length > 1) {
+    const headers = values[0];
+    for (let i = 1; i < values.length; i++) {
+      const row = values[i];
+      if (!row || row.every((c) => c === "" || c === null)) continue;
+      const item = {};
+      for (let col = 0; col < headers.length; col++) {
+        item[String(headers[col] || "")] = row[col];
+      }
+      if (!item.status_ciclo || String(item.status_ciclo).trim() === "") {
+        item.status_ciclo = "Registrado";
+      }
+      const pid = String(item.id || "");
+      item.confirmacoes = pid && confirmCounts[pid] ? confirmCounts[pid] : 0;
+      points.push(item);
+    }
+  }
+
+  const auditRows = [];
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const auditSheet = ss && ss.getSheetByName(AUDIT_LOG_SHEET_NAME);
+    if (auditSheet && auditSheet.getLastRow() > 1) {
+      const aVals = auditSheet.getDataRange().getValues();
+      const aHeaders = aVals[0];
+      const recent = aVals.slice(Math.max(1, aVals.length - 50)).reverse();
+      recent.forEach((r) => {
+        const entry = {};
+        for (let c = 0; c < aHeaders.length; c++) {
+          entry[String(aHeaders[c] || "")] = r[c];
+        }
+        auditRows.push(entry);
+      });
+    }
+  } catch (_) {}
+
+  const lastBackupInfo = getLastBackupMetadata_();
+
+  return jsonResponse_({
+    status: "ok",
+    data: points,
+    confirmacoes: confirmCounts,
+    audit_log: auditRows,
+    backup_info: lastBackupInfo
+  });
+}
+
+function handleAdminUpdateStatus_(data) {
+  const pontoId = String(data.ponto_id || "").trim();
+  const novoStatus = String(data.status_ciclo || "").trim();
+  const observacao = String(data.observacao || "").trim();
+
+  if (!pontoId) {
+    throw new Error("VALIDATION: Informe ponto_id.");
+  }
+  if (ALLOWED_LIFECYCLE_STATUSES.indexOf(novoStatus) < 0) {
+    throw new Error("VALIDATION: Status inválido. Use: " + ALLOWED_LIFECYCLE_STATUSES.join(", "));
+  }
+
+  const sheet = getOrCreateSheet_();
+  const values = sheet.getDataRange().getValues();
+  if (values.length <= 1) {
+    throw new Error("VALIDATION: Registro não encontrado na planilha.");
+  }
+
+  const headers = values[0];
+  const idxId = headers.indexOf("id");
+  let idxStatus = headers.indexOf("status_ciclo");
+  if (idxStatus < 0) {
+    idxStatus = headers.length;
+    sheet.getRange(1, idxStatus + 1).setValue("status_ciclo").setFontWeight("bold");
+  }
+
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][idxId] || "").trim() === pontoId) {
+      const anterior = String(values[i][idxStatus] || "Registrado").trim() || "Registrado";
+      sheet.getRange(i + 1, idxStatus + 1).setValue(novoStatus);
+      appendAuditLog_("STATUS_CICLO", pontoId, anterior, novoStatus, observacao);
+      return jsonResponse_({
+        status: "ok",
+        ponto_id: pontoId,
+        status_anterior: anterior,
+        status_ciclo: novoStatus
+      });
+    }
+  }
+
+  throw new Error("VALIDATION: Ponto não encontrado na planilha.");
+}
+
+/**
+ * Importação em lote (exclusiva do Admin) para popular a aba Ocorrencias
+ * sem duplicar IDs já existentes.
+ */
+function handleAdminBulkImport_(data) {
+  const incoming = Array.isArray(data.points) ? data.points : [];
+  if (incoming.length === 0) {
+    throw new Error("VALIDATION: Nenhum ponto enviado para importação.");
+  }
+  if (incoming.length > 500) {
+    throw new Error("VALIDATION: Envie no máximo 500 pontos por lote.");
+  }
+
+  const sheet = getOrCreateSheet_();
+  const existingValues = sheet.getDataRange().getValues();
+  const existingIds = {};
+  if (existingValues.length > 1) {
+    const idxId = existingValues[0].indexOf("id");
+    for (let i = 1; i < existingValues.length; i++) {
+      const idVal = idxId >= 0 ? String(existingValues[i][idxId] || "").trim() : "";
+      if (idVal) existingIds[idVal] = true;
+    }
+  }
+
+  const rowsToInsert = [];
+  let skipped = 0;
+
+  for (let i = 0; i < incoming.length; i++) {
+    const pt = incoming[i] || {};
+    const id = sanitizeSheetCell_(pt.id || Utilities.getUuid(), 80);
+    if (existingIds[id]) {
+      skipped += 1;
+      continue;
+    }
+    existingIds[id] = true;
+
+    const lat = pt.latitude !== null && pt.latitude !== undefined && pt.latitude !== "" ? Number(pt.latitude) : "";
+    const lng = pt.longitude !== null && pt.longitude !== undefined && pt.longitude !== "" ? Number(pt.longitude) : "";
+    const statusRaw = String(pt.status_ciclo || "Registrado").trim();
+    const statusCiclo = ALLOWED_LIFECYCLE_STATUSES.indexOf(statusRaw) >= 0 ? statusRaw : "Registrado";
+
+    rowsToInsert.push([
+      id,
+      sanitizeSheetCell_(pt.data_hora || new Date().toISOString(), 60),
+      sanitizeSheetCell_(pt.comunidade || "", 80),
+      sanitizeSheetCell_(pt.categoria || "Outro", 100),
+      sanitizeSheetCell_(pt.altura_agua || "", 120),
+      sanitizeSheetCell_(pt.endereco || "", 260),
+      sanitizeSheetCell_(pt.descricao || "", 1000),
+      lat !== "" && isFinite(lat) ? lat : "",
+      lng !== "" && isFinite(lng) ? lng : "",
+      "",
+      sanitizeSheetCell_(pt.geo_status || (lat !== "" && lng !== "" ? "VALIDADO_AUTO" : "REVISAO_MANUAL"), 40),
+      statusCiclo,
+      sanitizeSheetCell_(pt.foto_url || "", 500),
+      "",
+      "IMPORT_ADMIN",
+      "Admin"
+    ]);
+  }
+
+  if (rowsToInsert.length > 0) {
+    const startRow = sheet.getLastRow() + 1;
+    sheet.getRange(startRow, 1, rowsToInsert.length, HEADERS.length).setValues(rowsToInsert);
+    appendAuditLog_("IMPORTACAO_LOTE", "BATCH", "0", String(rowsToInsert.length) + " pts", "Base inicial importada via Dashboard Admin");
+  }
+
+  return jsonResponse_({
+    status: "ok",
+    inserted: rowsToInsert.length,
+    skipped: skipped,
+    total_sheet: sheet.getLastRow() - 1
+  });
+}
+
+// ============================================================================
+// ROTINA AUTOMATIZADA DE BACKUP PRIVADO NO GOOGLE DRIVE (ROTAÇÃO DE 30 DIAS)
+// ============================================================================
+function getOrCreateBackupFolder_() {
+  const folders = DriveApp.getFoldersByName(BACKUP_FOLDER_NAME);
+  if (folders.hasNext()) return folders.next();
+  const created = DriveApp.createFolder(BACKUP_FOLDER_NAME);
+  // Mantém a pasta estritamente privada (nunca pública)
+  try {
+    created.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+  } catch (_) {}
+  return created;
+}
+
+function getLastBackupMetadata_() {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    return {
+      last_backup_at: props.getProperty("LAST_BACKUP_AT") || "",
+      last_backup_file: props.getProperty("LAST_BACKUP_FILE") || "",
+      daily_trigger_active: hasDailyBackupTrigger_()
+    };
+  } catch (_) {
+    return { last_backup_at: "", last_backup_file: "", daily_trigger_active: false };
+  }
+}
+
+function hasDailyBackupTrigger_() {
+  try {
+    const triggers = ScriptApp.getProjectTriggers();
+    for (let i = 0; i < triggers.length; i++) {
+      if (triggers[i].getHandlerFunction() === "scheduledDailyBackup") {
+        return true;
+      }
+    }
+  } catch (_) {}
+  return false;
+}
+
+/**
+ * Handler público para o Trigger agendado diariamente às 03h.
+ */
+function scheduledDailyBackup() {
+  runAutomatedBackup_("AGENDADO_DIARIO");
+}
+
+function setupDailyBackupTrigger_() {
+  const existing = ScriptApp.getProjectTriggers();
+  for (let i = 0; i < existing.length; i++) {
+    if (existing[i].getHandlerFunction() === "scheduledDailyBackup") {
+      ScriptApp.deleteTrigger(existing[i]);
+    }
+  }
+  ScriptApp.newTrigger("scheduledDailyBackup")
+    .timeBased()
+    .everyDays(1)
+    .atHour(3)
+    .create();
+
+  appendAuditLog_("BACKUP_AGENDADO", "SYSTEM", "", "Diário às 03h", "Rotação automática de " + MAX_BACKUPS_TO_KEEP + " snapshots");
+  return {
+    status: "ok",
+    daily_trigger_active: true,
+    message: "Backup automático diário ativado (03h, retenção de " + MAX_BACKUPS_TO_KEEP + " arquivos)."
+  };
+}
+
+function runAutomatedBackup_(originLabel) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error("Planilha não vinculada ao Apps Script.");
+
+  const dumpSheet = function (name) {
+    const sh = ss.getSheetByName(name);
+    if (!sh || sh.getLastRow() === 0) return [];
+    const vals = sh.getDataRange().getValues();
+    const hdrs = vals[0];
+    const out = [];
+    for (let i = 1; i < vals.length; i++) {
+      const obj = {};
+      for (let c = 0; c < hdrs.length; c++) {
+        obj[String(hdrs[c] || "col_" + c)] = vals[i][c];
+      }
+      out.push(obj);
+    }
+    return out;
+  };
+
+  const nowIso = new Date().toISOString();
+  const snapshot = {
+    generated_at: nowIso,
+    origin: originLabel || "MANUAL",
+    ocorrencias: dumpSheet(SHEET_NAME),
+    confirmacoes: dumpSheet(CONFIRMATIONS_SHEET_NAME),
+    audit_log: dumpSheet(AUDIT_LOG_SHEET_NAME)
+  };
+
+  const folder = getOrCreateBackupFolder_();
+  const safeStamp = nowIso.replace(/[:.]/g, "-").slice(0, 19);
+  const fileName = "rederisco-backup-" + safeStamp + ".json";
+  const file = folder.createFile(fileName, JSON.stringify(snapshot, null, 2), MimeType.PLAIN_TEXT);
+
+  // Rotação automática: mantém apenas os últimos MAX_BACKUPS_TO_KEEP arquivos
+  const files = [];
+  const it = folder.getFiles();
+  while (it.hasNext()) {
+    const f = it.next();
+    if (f.getName().indexOf("rederisco-backup-") === 0) {
+      files.push({ file: f, created: f.getDateCreated().getTime() });
+    }
+  }
+  files.sort(function (a, b) { return b.created - a.created; });
+  let pruned = 0;
+  for (let i = MAX_BACKUPS_TO_KEEP; i < files.length; i++) {
+    files[i].file.setTrashed(true);
+    pruned += 1;
+  }
+
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty("LAST_BACKUP_AT", nowIso);
+  props.setProperty("LAST_BACKUP_FILE", fileName);
+
+  appendAuditLog_(
+    "BACKUP_DRIVE",
+    file.getId(),
+    originLabel || "MANUAL",
+    fileName,
+    snapshot.ocorrencias.length + " ocorrências, " + snapshot.confirmacoes.length + " confirmações"
+  );
+
+  return {
+    status: "ok",
+    file_name: fileName,
+    generated_at: nowIso,
+    counts: {
+      ocorrencias: snapshot.ocorrencias.length,
+      confirmacoes: snapshot.confirmacoes.length
+    },
+    pruned_old_backups: pruned
+  };
+}
+
+function handleAdminUpdateCoords_(data) {
+  const pontoId = String(data.ponto_id || "").trim();
+  const lat = Number(data.latitude);
+  const lng = Number(data.longitude);
+  const observacao = String(data.observacao || "").trim();
+
+  if (!pontoId || !isFinite(lat) || !isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    throw new Error("VALIDATION: Informe ponto_id, latitude e longitude válidos.");
+  }
+
+  const sheet = getOrCreateSheet_();
+  const values = sheet.getDataRange().getValues();
+  if (values.length <= 1) {
+    throw new Error("VALIDATION: Registro não encontrado.");
+  }
+
+  const headers = values[0];
+  const idxId = headers.indexOf("id");
+  const idxLat = headers.indexOf("latitude");
+  const idxLng = headers.indexOf("longitude");
+  const idxGeo = headers.indexOf("geo_status");
+
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][idxId] || "").trim() === pontoId) {
+      const prevCoord = values[i][idxLat] + "," + values[i][idxLng];
+      if (idxLat >= 0) sheet.getRange(i + 1, idxLat + 1).setValue(lat);
+      if (idxLng >= 0) sheet.getRange(i + 1, idxLng + 1).setValue(lng);
+      if (idxGeo >= 0) sheet.getRange(i + 1, idxGeo + 1).setValue("VALIDADO_ADMIN");
+      appendAuditLog_("CURADORIA_GPS", pontoId, prevCoord, lat.toFixed(6) + "," + lng.toFixed(6), observacao);
+      return jsonResponse_({
+        status: "ok",
+        ponto_id: pontoId,
+        latitude: lat,
+        longitude: lng,
+        geo_status: "VALIDADO_ADMIN"
+      });
+    }
+  }
+
+  throw new Error("VALIDATION: Ponto não encontrado na planilha.");
+}
+
+/**
+ * Importação em lote (exclusiva do Admin) para popular a aba Ocorrencias
+ * sem duplicar IDs já existentes.
+ */
+function handleAdminBulkImport_(data) {
+  const incoming = Array.isArray(data.points) ? data.points : [];
+  if (incoming.length === 0) {
+    throw new Error("VALIDATION: Nenhum ponto enviado para importação.");
+  }
+  if (incoming.length > 500) {
+    throw new Error("VALIDATION: Envie no máximo 500 pontos por lote.");
+  }
+
+  const sheet = getOrCreateSheet_();
+  const existingValues = sheet.getDataRange().getValues();
+  const existingIds = {};
+  if (existingValues.length > 1) {
+    const idxId = existingValues[0].indexOf("id");
+    for (let i = 1; i < existingValues.length; i++) {
+      const idVal = idxId >= 0 ? String(existingValues[i][idxId] || "").trim() : "";
+      if (idVal) existingIds[idVal] = true;
+    }
+  }
+
+  const rowsToInsert = [];
+  let skipped = 0;
+
+  for (let i = 0; i < incoming.length; i++) {
+    const pt = incoming[i] || {};
+    const id = sanitizeSheetCell_(pt.id || Utilities.getUuid(), 80);
+    if (existingIds[id]) {
+      skipped += 1;
+      continue;
+    }
+    existingIds[id] = true;
+
+    const lat = pt.latitude !== null && pt.latitude !== undefined && pt.latitude !== "" ? Number(pt.latitude) : "";
+    const lng = pt.longitude !== null && pt.longitude !== undefined && pt.longitude !== "" ? Number(pt.longitude) : "";
+    const statusRaw = String(pt.status_ciclo || "Registrado").trim();
+    const statusCiclo = ALLOWED_LIFECYCLE_STATUSES.indexOf(statusRaw) >= 0 ? statusRaw : "Registrado";
+
+    rowsToInsert.push([
+      id,
+      sanitizeSheetCell_(pt.data_hora || new Date().toISOString(), 60),
+      sanitizeSheetCell_(pt.comunidade || "", 80),
+      sanitizeSheetCell_(pt.categoria || "Outro", 100),
+      sanitizeSheetCell_(pt.altura_agua || "", 120),
+      sanitizeSheetCell_(pt.endereco || "", 260),
+      sanitizeSheetCell_(pt.descricao || "", 1000),
+      lat !== "" && isFinite(lat) ? lat : "",
+      lng !== "" && isFinite(lng) ? lng : "",
+      "",
+      sanitizeSheetCell_(pt.geo_status || (lat !== "" && lng !== "" ? "VALIDADO_AUTO" : "REVISAO_MANUAL"), 40),
+      statusCiclo,
+      sanitizeSheetCell_(pt.foto_url || "", 500),
+      "",
+      "IMPORT_ADMIN",
+      "Admin"
+    ]);
+  }
+
+  if (rowsToInsert.length > 0) {
+    const startRow = sheet.getLastRow() + 1;
+    sheet.getRange(startRow, 1, rowsToInsert.length, HEADERS.length).setValues(rowsToInsert);
+    appendAuditLog_("IMPORTACAO_LOTE", "BATCH", "0", String(rowsToInsert.length) + " pts", "Base inicial importada via Dashboard Admin");
+  }
+
+  return jsonResponse_({
+    status: "ok",
+    inserted: rowsToInsert.length,
+    skipped: skipped,
+    total_sheet: sheet.getLastRow() - 1
+  });
+}
+
+// ============================================================================
+// ROTINA AUTOMATIZADA DE BACKUP PRIVADO NO GOOGLE DRIVE (ROTAÇÃO DE 30 DIAS)
+// ============================================================================
+function getOrCreateBackupFolder_() {
+  const folders = DriveApp.getFoldersByName(BACKUP_FOLDER_NAME);
+  if (folders.hasNext()) return folders.next();
+  const created = DriveApp.createFolder(BACKUP_FOLDER_NAME);
+  // Mantém a pasta estritamente privada (nunca pública)
+  try {
+    created.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+  } catch (_) {}
+  return created;
+}
+
+function getLastBackupMetadata_() {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    return {
+      last_backup_at: props.getProperty("LAST_BACKUP_AT") || "",
+      last_backup_file: props.getProperty("LAST_BACKUP_FILE") || "",
+      daily_trigger_active: hasDailyBackupTrigger_()
+    };
+  } catch (_) {
+    return { last_backup_at: "", last_backup_file: "", daily_trigger_active: false };
+  }
+}
+
+function hasDailyBackupTrigger_() {
+  try {
+    const triggers = ScriptApp.getProjectTriggers();
+    for (let i = 0; i < triggers.length; i++) {
+      if (triggers[i].getHandlerFunction() === "scheduledDailyBackup") {
+        return true;
+      }
+    }
+  } catch (_) {}
+  return false;
+}
+
+/**
+ * Handler público para o Trigger agendado diariamente às 03h.
+ */
+function scheduledDailyBackup() {
+  runAutomatedBackup_("AGENDADO_DIARIO");
+}
+
+function setupDailyBackupTrigger_() {
+  const existing = ScriptApp.getProjectTriggers();
+  for (let i = 0; i < existing.length; i++) {
+    if (existing[i].getHandlerFunction() === "scheduledDailyBackup") {
+      ScriptApp.deleteTrigger(existing[i]);
+    }
+  }
+  ScriptApp.newTrigger("scheduledDailyBackup")
+    .timeBased()
+    .everyDays(1)
+    .atHour(3)
+    .create();
+
+  appendAuditLog_("BACKUP_AGENDADO", "SYSTEM", "", "Diário às 03h", "Rotação automática de " + MAX_BACKUPS_TO_KEEP + " snapshots");
+  return {
+    status: "ok",
+    daily_trigger_active: true,
+    message: "Backup automático diário ativado (03h, retenção de " + MAX_BACKUPS_TO_KEEP + " arquivos)."
+  };
+}
+
+function runAutomatedBackup_(originLabel) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error("Planilha não vinculada ao Apps Script.");
+
+  const dumpSheet = function (name) {
+    const sh = ss.getSheetByName(name);
+    if (!sh || sh.getLastRow() === 0) return [];
+    const vals = sh.getDataRange().getValues();
+    const hdrs = vals[0];
+    const out = [];
+    for (let i = 1; i < vals.length; i++) {
+      const obj = {};
+      for (let c = 0; c < hdrs.length; c++) {
+        obj[String(hdrs[c] || "col_" + c)] = vals[i][c];
+      }
+      out.push(obj);
+    }
+    return out;
+  };
+
+  const nowIso = new Date().toISOString();
+  const snapshot = {
+    generated_at: nowIso,
+    origin: originLabel || "MANUAL",
+    ocorrencias: dumpSheet(SHEET_NAME),
+    confirmacoes: dumpSheet(CONFIRMATIONS_SHEET_NAME),
+    audit_log: dumpSheet(AUDIT_LOG_SHEET_NAME)
+  };
+
+  const folder = getOrCreateBackupFolder_();
+  const safeStamp = nowIso.replace(/[:.]/g, "-").slice(0, 19);
+  const fileName = "rederisco-backup-" + safeStamp + ".json";
+  const file = folder.createFile(fileName, JSON.stringify(snapshot, null, 2), MimeType.PLAIN_TEXT);
+
+  // Rotação automática: mantém apenas os últimos MAX_BACKUPS_TO_KEEP arquivos
+  const files = [];
+  const it = folder.getFiles();
+  while (it.hasNext()) {
+    const f = it.next();
+    if (f.getName().indexOf("rederisco-backup-") === 0) {
+      files.push({ file: f, created: f.getDateCreated().getTime() });
+    }
+  }
+  files.sort(function (a, b) { return b.created - a.created; });
+  let pruned = 0;
+  for (let i = MAX_BACKUPS_TO_KEEP; i < files.length; i++) {
+    files[i].file.setTrashed(true);
+    pruned += 1;
+  }
+
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty("LAST_BACKUP_AT", nowIso);
+  props.setProperty("LAST_BACKUP_FILE", fileName);
+
+  appendAuditLog_(
+    "BACKUP_DRIVE",
+    file.getId(),
+    originLabel || "MANUAL",
+    fileName,
+    snapshot.ocorrencias.length + " ocorrências, " + snapshot.confirmacoes.length + " confirmações"
+  );
+
+  return {
+    status: "ok",
+    file_name: fileName,
+    generated_at: nowIso,
+    counts: {
+      ocorrencias: snapshot.ocorrencias.length,
+      confirmacoes: snapshot.confirmacoes.length
+    },
+    pruned_old_backups: pruned
+  };
 }
