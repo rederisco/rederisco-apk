@@ -1,7 +1,7 @@
 /**
- * RedeRisco - Service Worker leve para PWA instalável e cache básico
+ * RedeRisco - Service Worker leve para PWA instalável e cache básico (v4 endurecida)
  */
-const CACHE_NAME = "rederisco-static-v3";
+const CACHE_NAME = "rederisco-static-v4";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
@@ -15,6 +15,8 @@ const STATIC_ASSETS = [
   "./logo-rederisco.png",
   "./logo-geotec.png"
 ];
+
+const ALLOWED_CACHE_EXT = /\.(?:html|css|js|json|kml|png|svg|webp|woff2?)$/i;
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -45,10 +47,14 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
 
   const url = new URL(req.url);
-  // Só intercepta recursos do mesmo domínio (não toca em tiles Esri/OSM nem Apps Script)
+  // Só intercepta recursos do mesmo domínio (não toca em tiles Esri/OSM, Open-Meteo nem Apps Script)
   if (url.origin !== self.location.origin) return;
 
-  // Estratégia Network-First com fallback para cache (garante atualizações rápidas + offline básico)
+  const isRootPath = url.pathname.endsWith("/") || url.pathname === "";
+  const isAllowedAsset = isRootPath || ALLOWED_CACHE_EXT.test(url.pathname);
+  // Ignora query strings desconhecidas e extensões fora da allowlist (SEC-15)
+  if (!isAllowedAsset || url.search) return;
+
   event.respondWith(
     fetch(req)
       .then((networkRes) => {

@@ -1,10 +1,13 @@
 /**
  * RedeRisco - Backend gratuito com Google Sheets + Google Drive (Google Apps Script)
- * Inclui:
- * - doGet: retorna os pontos da planilha em JSON
- * - doPost: grava ocorrência, salva foto no Drive, valida coordenadas (cerca de Nova Descoberta)
- *   e dispara alerta de alto volume de inserções por e-mail
- * - Subagente Validador de Coordenadas com Maps.newGeocoder() nativo + Bounding Box de Nova Descoberta
+ * Versão endurecida (v3.0.0):
+ * - SEC-01: Validação de MIME, magic bytes, tamanho máximo (~2 MB) e nome UUID no Drive
+ * - SEC-02: Timestamp do servidor, rate limiting via CacheService, cooldown de e-mail (60 min)
+ * - SEC-03: Sanitização anti-Formula Injection em todas as células gravadas no Sheets
+ * - SEC-08: LockService contra race conditions, allowlists e cercas das 3 comunidades
+ * - SEC-12: Allowlist de colunas públicas no doGet (omite Device_ID, Device_Type, foto_id)
+ * - SEC-14: Erros genéricos ao cliente (detalhes em Logger) e suporte a PropertiesService
+ * - Ciclo de Vida: coluna status_ciclo iniciada sempre em "Registrado" (editável apenas no Sheets/Dashboard Admin)
  */
 
 const SHEET_NAME = "Ocorrencias";
@@ -14,18 +17,48 @@ const DEFAULT_FOLDER_NAME = "RedeRisco_Fotos";
 const ALERTA_EMAIL = "COLE_AQUI_SEU_EMAIL@EXEMPLO.COM";
 const LIMITE_PONTOS_ALERTA = 5;
 const JANELA_ALERTA_MINUTOS = 60;
+const EMAIL_COOLDOWN_MS = 60 * 60 * 1000;
+const MAX_PAYLOAD_CHARS = 3 * 1024 * 1024;
+const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+const MAX_REQUESTS_PER_DEVICE_WINDOW = 10;
+const MAX_GLOBAL_REQUESTS_WINDOW = 60;
+const RATE_WINDOW_SECONDS = 600;
 
-// Cerca Geográfica estrita de Nova Descoberta (Recife/PE)
-const NOVA_DESCOBERTA_BOUNDS = {
-  minLat: -8.020,
-  maxLat: -7.980,
-  minLng: -34.945,
-  maxLng: -34.905
+const ALLOWED_CATEGORIES = [
+  "Deslizamento",
+  "Inundação",
+  "Alagamento",
+  "Problema/Risco",
+  "Problemas e Riscos",
+  "Potencialidade",
+  "Potencialidades",
+  "Demanda",
+  "Demandas",
+  "Demanda/Necessidade",
+  "Outro"
+];
+
+const ALLOWED_COMMUNITIES = [
+  "jardim-uchoa",
+  "nova-descoberta",
+  "dois-carneiros",
+  "Jardim Uchôa - Recife",
+  "Nova Descoberta - Recife",
+  "Dois Carneiros - Jaboatão"
+];
+
+const COMMUNITY_BOUNDS = {
+  "nova-descoberta": { minLat: -8.020, maxLat: -7.980, minLng: -34.945, maxLng: -34.905 },
+  "jardim-uchoa":    { minLat: -8.105, maxLat: -8.070, minLng: -34.955, maxLng: -34.920 },
+  "dois-carneiros":  { minLat: -8.145, maxLat: -8.095, minLng: -35.025, maxLng: -34.960 }
 };
+
+const NOVA_DESCOBERTA_BOUNDS = COMMUNITY_BOUNDS["nova-descoberta"];
 
 const HEADERS = [
   "id",
   "data_hora",
+  "comunidade",
   "categoria",
   "altura_agua",
   "endereco",
@@ -34,10 +67,27 @@ const HEADERS = [
   "longitude",
   "precisao",
   "geo_status",
+  "status_ciclo",
   "foto_url",
   "foto_id",
   "Device_ID",
   "Device_Type"
+];
+
+const PUBLIC_GET_COLUMNS = [
+  "id",
+  "data_hora",
+  "comunidade",
+  "categoria",
+  "altura_agua",
+  "endereco",
+  "descricao",
+  "latitude",
+  "longitude",
+  "precisao",
+  "geo_status",
+  "status_ciclo",
+  "foto_url"
 ];
 
 const CONFIRMATION_HEADERS = [
@@ -48,10 +98,100 @@ const CONFIRMATION_HEADERS = [
   "Device_Type"
 ];
 
+const ALLOWED_MIME_EXT = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp"
+};
+
+// ============================================================================
+// SEGURANÇA E HIGIENIZAÇÃO DE ENTRADA
+// ============================================================================
+function getConfigProperty_(key, fallbackConst) {
+  try {
+    const prop = PropertiesService.getScriptProperties().getProperty(key);
+    if (prop && String(prop).trim() !== "") return String(prop).trim();
+  } catch (_) {}
+  if (fallbackConst && !String(fallbackConst).includes("COLE_AQUI")) {
+    return String(fallbackConst).trim();
+  }
+  return "";
+}
+
 /**
- * Retorna todos os pontos registrados na planilha e a contagem agregada
- * de confirmações comunitárias por Ponto_ID em formato JSON.
+ * Neutraliza Spreadsheet/CSV Formula Injection (SEC-03) e limita tamanho.
  */
+function sanitizeSheetCell_(value, maxLen) {
+  const limit = maxLen || 1000;
+  let str = String(value === undefined || value === null ? "" : value);
+  str = str.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim();
+  if (str.length > limit) {
+    str = str.slice(0, limit);
+  }
+  if (/^\s*[=+\-@\t\r]/.test(str)) {
+    str = "'" + str;
+  }
+  return str;
+}
+
+function enforceRateLimit_(actionKey, deviceId) {
+  try {
+    const cache = CacheService.getScriptCache();
+    const globalKey = "rl_global_" + actionKey;
+    const globalCount = Number(cache.get(globalKey) || 0) + 1;
+    if (globalCount > MAX_GLOBAL_REQUESTS_WINDOW) {
+      throw new Error("VALIDATION: Limite temporário de envios atingido. Tente novamente em alguns minutos.");
+    }
+    cache.put(globalKey, String(globalCount), RATE_WINDOW_SECONDS);
+
+    if (deviceId) {
+      const devKey = "rl_dev_" + actionKey + "_" + deviceId.slice(0, 24);
+      const devCount = Number(cache.get(devKey) || 0) + 1;
+      if (devCount > MAX_REQUESTS_PER_DEVICE_WINDOW) {
+        throw new Error("VALIDATION: Muitos envios recentes deste aparelho. Aguarde alguns minutos.");
+      }
+      cache.put(devKey, String(devCount), RATE_WINDOW_SECONDS);
+    }
+  } catch (err) {
+    if (String(err && err.message).indexOf("VALIDATION:") === 0) throw err;
+    Logger.log("Rate limit cache warning: " + String(err));
+  }
+}
+
+function normalizeCommunityKey_(raw) {
+  const s = String(raw || "").toLowerCase().trim();
+  if (s.indexOf("jardim") >= 0 || s.indexOf("uchoa") >= 0 || s.indexOf("uchôa") >= 0) {
+    return "jardim-uchoa";
+  }
+  if (s.indexOf("dois") >= 0 || s.indexOf("carneiros") >= 0 || s.indexOf("jaboatao") >= 0 || s.indexOf("jaboatão") >= 0) {
+    return "dois-carneiros";
+  }
+  return "nova-descoberta";
+}
+
+function isWithinCommunityBounds_(lat, lng, communityKey) {
+  const latNum = Number(lat);
+  const lngNum = Number(lng);
+  if (!isFinite(latNum) || !isFinite(lngNum)) return false;
+
+  if (communityKey && COMMUNITY_BOUNDS[communityKey]) {
+    const b = COMMUNITY_BOUNDS[communityKey];
+    return latNum >= b.minLat && latNum <= b.maxLat && lngNum >= b.minLng && lngNum <= b.maxLng;
+  }
+
+  const keys = Object.keys(COMMUNITY_BOUNDS);
+  for (let i = 0; i < keys.length; i++) {
+    const b = COMMUNITY_BOUNDS[keys[i]];
+    if (latNum >= b.minLat && latNum <= b.maxLat && lngNum >= b.minLng && lngNum <= b.maxLng) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// ============================================================================
+// doGet — RETORNA SOMENTE COLUNAS PÚBLICAS (SEM Device_ID / Device_Type / foto_id)
+// ============================================================================
 function doGet() {
   try {
     const sheet = getOrCreateSheet_();
@@ -73,7 +213,13 @@ function doGet() {
 
       const item = {};
       for (let col = 0; col < headers.length; col++) {
-        item[headers[col]] = row[col];
+        const key = String(headers[col] || "");
+        if (PUBLIC_GET_COLUMNS.indexOf(key) >= 0) {
+          item[key] = row[col];
+        }
+      }
+      if (!item.status_ciclo || String(item.status_ciclo).trim() === "") {
+        item.status_ciclo = "Registrado";
       }
       const pointId = String(item.id || "");
       item.confirmacoes = pointId && confirmCounts[pointId] ? confirmCounts[pointId] : 0;
@@ -82,39 +228,61 @@ function doGet() {
 
     return jsonResponse_({ status: "ok", data: points, confirmacoes: confirmCounts });
   } catch (err) {
-    return jsonResponse_({ status: "error", message: String(err) });
+    Logger.log("Erro em doGet: " + String(err));
+    return jsonResponse_({ status: "error", message: "Não foi possível carregar os registros." });
   }
 }
 
-/**
- * Grava uma nova ocorrência na planilha, valida coordenadas na cerca geográfica
- * (ou geocodifica o endereço via Maps.newGeocoder), salva a foto no Google Drive
- * e dispara alerta por e-mail em caso de alto volume de inserções.
- */
+// ============================================================================
+// doPost — NOVA OCORRÊNCIA OU CONFIRMAÇÃO COMUNITÁRIA
+// ============================================================================
 function doPost(e) {
+  const lock = LockService.getScriptLock();
   try {
     if (!e || !e.postData || !e.postData.contents) {
-      throw new Error("Corpo da requisição vazio.");
+      throw new Error("VALIDATION: Corpo da requisição vazio.");
+    }
+    if (e.postData.contents.length > MAX_PAYLOAD_CHARS) {
+      throw new Error("VALIDATION: Dados enviados excedem o tamanho máximo permitido.");
     }
 
     const data = JSON.parse(e.postData.contents);
+    if (!data || typeof data !== "object") {
+      throw new Error("VALIDATION: Formato JSON inválido.");
+    }
+
+    const deviceIdRaw = String(data.device_id || "").trim();
+    const deviceId = /^USR-[A-Z0-9]{6,16}$/.test(deviceIdRaw) ? deviceIdRaw : "";
+    const deviceTypeRaw = String(data.device_type || "").trim();
+    const deviceType = ["Android", "iOS", "Desktop"].indexOf(deviceTypeRaw) >= 0 ? deviceTypeRaw : "Desconhecido";
 
     // Ação de Validação Comunitária ("Eu confirmo")
     if (data.action === "confirmar") {
-      return handleCommunityConfirmation_(data);
+      enforceRateLimit_("confirmar", deviceId);
+      lock.waitLock(10000);
+      return handleCommunityConfirmation_(data, deviceId, deviceType);
     }
 
-    const categoria = String(data.categoria || "Outro").trim();
-    const alturaAgua = String(data.altura_agua || "").trim();
-    const endereco = String(data.endereco || "").trim();
-    const descricao = String(data.descricao || "").trim();
-    const deviceId = String(data.device_id || "").trim();
-    const deviceType = String(data.device_type || "").trim();
-    const precisao =
+    enforceRateLimit_("registrar", deviceId);
+    lock.waitLock(10000);
+
+    const rawCategoria = String(data.categoria || "Outro").trim();
+    const categoria = ALLOWED_CATEGORIES.indexOf(rawCategoria) >= 0 ? rawCategoria : "Outro";
+    const comunidadeRaw = String(data.comunidade || "Nova Descoberta - Recife").trim();
+    const comunidade = ALLOWED_COMMUNITIES.indexOf(comunidadeRaw) >= 0 ? comunidadeRaw : "Nova Descoberta - Recife";
+    const communityKey = normalizeCommunityKey_(comunidade);
+
+    const alturaAgua = sanitizeSheetCell_(data.altura_agua || "", 120);
+    const endereco = sanitizeSheetCell_(data.endereco || "", 260);
+    const descricao = sanitizeSheetCell_(data.descricao || "", 1000);
+    const precisaoNum =
       data.precisao !== undefined && data.precisao !== null && data.precisao !== ""
         ? Number(data.precisao)
-        : "";
-    const dataHora = data.data_hora || new Date().toISOString();
+        : NaN;
+    const precisao = isFinite(precisaoNum) && precisaoNum >= 0 && precisaoNum <= 100000 ? precisaoNum : "";
+
+    // Timestamp gerado exclusivamente pelo servidor (SEC-02)
+    const dataHora = new Date().toISOString();
 
     let latitude =
       data.latitude !== undefined && data.latitude !== null && data.latitude !== ""
@@ -124,64 +292,61 @@ function doPost(e) {
       data.longitude !== undefined && data.longitude !== null && data.longitude !== ""
         ? Number(data.longitude)
         : null;
-    let geoStatus = String(data.geo_status || "").trim();
+    let geoStatus = "REVISAO_MANUAL";
 
-    // Se veio endereço sem coordenada, aciona o Subagente Validador de Coordenadas
     if ((latitude === null || longitude === null || !isFinite(latitude) || !isFinite(longitude)) && endereco) {
       const geo = validateAndGeocodeAddress_(endereco);
       latitude = geo.latitude;
       longitude = geo.longitude;
       geoStatus = geo.geo_status;
     } else if (latitude !== null && longitude !== null && isFinite(latitude) && isFinite(longitude)) {
-      // Validação Anti-Fora-de-Área para coordenadas enviadas diretamente
-      if (isWithinNovaDescobertaBounds_(latitude, longitude)) {
-        geoStatus = geoStatus || "VALIDADO_MAPA";
-      } else if (endereco) {
-        // Rejeita coordenada fora do polígono e tenta geocodificar pelo endereço
+      if (isWithinCommunityBounds_(latitude, longitude, communityKey) || isWithinCommunityBounds_(latitude, longitude, null)) {
+        geoStatus = "VALIDADO_MAPA";
+      } else if (endereco && communityKey === "nova-descoberta") {
         const geo = validateAndGeocodeAddress_(endereco);
         latitude = geo.latitude;
         longitude = geo.longitude;
         geoStatus = geo.geo_status;
       } else {
-        // Nunca salva coordenada fora do polígono de Nova Descoberta
         latitude = "";
         longitude = "";
         geoStatus = "REVISAO_MANUAL";
       }
     } else {
-      throw new Error("Informe coordenadas válidas ou um endereço em Nova Descoberta.");
+      throw new Error("VALIDATION: Informe coordenadas válidas ou um endereço da comunidade.");
     }
 
     let fotoUrl = "";
     let fotoId = "";
 
     if (data.foto_base64 && String(data.foto_base64).trim() !== "") {
-      const saved = savePhotoToDrive_(
-        String(data.foto_base64),
-        data.foto_nome || "rederisco_" + Date.now() + ".jpg"
-      );
+      const saved = savePhotoToDrive_(String(data.foto_base64));
       fotoUrl = saved.url;
       fotoId = saved.id;
     }
 
     const sheet = getOrCreateSheet_();
     const id = Utilities.getUuid();
+    // Status inicial sempre "Registrado" — alterações de ciclo são exclusivas do administrador na planilha/dashboard
+    const statusCiclo = "Registrado";
 
     sheet.appendRow([
       id,
       dataHora,
-      categoria,
+      sanitizeSheetCell_(comunidade, 80),
+      sanitizeSheetCell_(categoria, 80),
       alturaAgua,
       endereco,
       descricao,
-      latitude === null ? "" : latitude,
-      longitude === null ? "" : longitude,
+      latitude === null || latitude === "" ? "" : Number(latitude),
+      longitude === null || longitude === "" ? "" : Number(longitude),
       precisao,
       geoStatus,
+      statusCiclo,
       fotoUrl,
       fotoId,
-      deviceId,
-      deviceType
+      sanitizeSheetCell_(deviceId, 32),
+      sanitizeSheetCell_(deviceType, 32)
     ]);
 
     const alertaDisparado = checkAndSendVolumeAlert_(sheet);
@@ -192,22 +357,27 @@ function doPost(e) {
       latitude: latitude,
       longitude: longitude,
       geo_status: geoStatus,
+      status_ciclo: statusCiclo,
       foto_url: fotoUrl,
-      foto_id: fotoId,
       alerta_disparado: alertaDisparado
     });
   } catch (err) {
-    return jsonResponse_({ status: "error", message: String(err) });
+    const rawMsg = String(err && err.message ? err.message : err);
+    Logger.log("Erro em doPost: " + rawMsg);
+    if (rawMsg.indexOf("VALIDATION:") === 0) {
+      return jsonResponse_({ status: "error", message: rawMsg.replace(/^VALIDATION:\s*/, "") });
+    }
+    return jsonResponse_({ status: "error", message: "Não foi possível processar a solicitação." });
+  } finally {
+    try {
+      lock.releaseLock();
+    } catch (_) {}
   }
 }
 
 // ============================================================================
 // SUBAGENTE VALIDADOR DE COORDENADAS (NOVA DESCOBERTA - RECIFE/PE)
 // ============================================================================
-
-/**
- * Camada A: Normalizador de texto para endereços de Nova Descoberta.
- */
 function normalizeNovaDescobertaAddress_(rawAddress) {
   let text = String(rawAddress || "").trim();
   if (!text) return "";
@@ -259,9 +429,6 @@ function normalizeNovaDescobertaAddress_(rawAddress) {
   return text;
 }
 
-/**
- * Extrai o logradouro ou referência principal para a 2ª tentativa (fallback).
- */
 function extractPrimaryReference_(rawOrNormalized) {
   let base = String(rawOrNormalized || "").trim();
   if (!base) return "";
@@ -277,21 +444,11 @@ function extractPrimaryReference_(rawOrNormalized) {
     .replace(/^,\s*|,\s*$/g, "")
     .trim();
 
-  if (/c[oó]rrego\s+da\s+areia/i.test(base)) {
-    return "Córrego da Areia, Nova Descoberta, Recife, PE, Brasil";
-  }
-  if (/c[oó]rrego\s+do\s+arcanjo/i.test(base)) {
-    return "Córrego do Arcanjo, Nova Descoberta, Recife, PE, Brasil";
-  }
-  if (/monsenhor\s+teobaldo\s+rocha/i.test(base)) {
-    return "Rua Monsenhor Teobaldo Rocha, Nova Descoberta, Recife, PE, Brasil";
-  }
-  if (/chagas\s+ferreira/i.test(base)) {
-    return "Avenida Chagas Ferreira, Nova Descoberta, Recife, PE, Brasil";
-  }
-  if (/\bupa\b/i.test(base)) {
-    return "UPA Nova Descoberta, Nova Descoberta, Recife, PE, Brasil";
-  }
+  if (/c[oó]rrego\s+da\s+areia/i.test(base)) return "Córrego da Areia, Nova Descoberta, Recife, PE, Brasil";
+  if (/c[oó]rrego\s+do\s+arcanjo/i.test(base)) return "Córrego do Arcanjo, Nova Descoberta, Recife, PE, Brasil";
+  if (/monsenhor\s+teobaldo\s+rocha/i.test(base)) return "Rua Monsenhor Teobaldo Rocha, Nova Descoberta, Recife, PE, Brasil";
+  if (/chagas\s+ferreira/i.test(base)) return "Avenida Chagas Ferreira, Nova Descoberta, Recife, PE, Brasil";
+  if (/\bupa\b/i.test(base)) return "UPA Nova Descoberta, Nova Descoberta, Recife, PE, Brasil";
   if (/feira\s+de\s+nova\s+descoberta/i.test(base) || /rua\s+nova\s+descoberta/i.test(base)) {
     return "Rua Nova Descoberta, Nova Descoberta, Recife, PE, Brasil";
   }
@@ -307,25 +464,10 @@ function extractPrimaryReference_(rawOrNormalized) {
   return cleaned + ", Nova Descoberta, Recife, PE, Brasil";
 }
 
-/**
- * Camada B: Verificação estrita do Bounding Box de Nova Descoberta.
- */
 function isWithinNovaDescobertaBounds_(lat, lng) {
-  const latNum = Number(lat);
-  const lngNum = Number(lng);
-  if (!isFinite(latNum) || !isFinite(lngNum)) return false;
-
-  return (
-    latNum >= NOVA_DESCOBERTA_BOUNDS.minLat &&
-    latNum <= NOVA_DESCOBERTA_BOUNDS.maxLat &&
-    lngNum >= NOVA_DESCOBERTA_BOUNDS.minLng &&
-    lngNum <= NOVA_DESCOBERTA_BOUNDS.maxLng
-  );
+  return isWithinCommunityBounds_(lat, lng, "nova-descoberta");
 }
 
-/**
- * Executa geocodificação usando Maps.newGeocoder() com setBounds de Nova Descoberta.
- */
 function geocodeWithGoogleBounded_(query) {
   const geocoder = Maps.newGeocoder()
     .setRegion("br")
@@ -356,33 +498,17 @@ function geocodeWithGoogleBounded_(query) {
   return null;
 }
 
-/**
- * Camada C: Validação Anti-Fora-de-Área (2 tentativas + REVISAO_MANUAL).
- * Nunca retorna coordenada fora do Bounding Box de Nova Descoberta.
- */
 function validateAndGeocodeAddress_(rawAddress) {
   const normalized = normalizeNovaDescobertaAddress_(rawAddress);
   if (!normalized) {
-    return {
-      latitude: null,
-      longitude: null,
-      geo_status: "REVISAO_MANUAL",
-      endereco_normalizado: ""
-    };
+    return { latitude: null, longitude: null, geo_status: "REVISAO_MANUAL", endereco_normalizado: "" };
   }
 
-  // 1ª tentativa: endereço normalizado completo
   const firstHit = geocodeWithGoogleBounded_(normalized);
   if (firstHit) {
-    return {
-      latitude: firstHit.latitude,
-      longitude: firstHit.longitude,
-      geo_status: "VALIDADO_AUTO",
-      endereco_normalizado: normalized
-    };
+    return { latitude: firstHit.latitude, longitude: firstHit.longitude, geo_status: "VALIDADO_AUTO", endereco_normalizado: normalized };
   }
 
-  // 2ª tentativa (fallback): logradouro/referência principal + Nova Descoberta, Recife, PE
   const fallbackQuery = extractPrimaryReference_(normalized);
   const candidates = [];
   if (fallbackQuery && fallbackQuery.toLowerCase() !== normalized.toLowerCase()) {
@@ -406,33 +532,30 @@ function validateAndGeocodeAddress_(rawAddress) {
   for (let i = 0; i < candidates.length; i++) {
     const secondHit = geocodeWithGoogleBounded_(candidates[i]);
     if (secondHit) {
-      return {
-        latitude: secondHit.latitude,
-        longitude: secondHit.longitude,
-        geo_status: "VALIDADO_FALLBACK",
-        endereco_normalizado: normalized
-      };
+      return { latitude: secondHit.latitude, longitude: secondHit.longitude, geo_status: "VALIDADO_FALLBACK", endereco_normalizado: normalized };
     }
   }
 
-  // Nunca salva coordenada fora do polígono
-  return {
-    latitude: null,
-    longitude: null,
-    geo_status: "REVISAO_MANUAL",
-    endereco_normalizado: normalized
-  };
+  return { latitude: null, longitude: null, geo_status: "REVISAO_MANUAL", endereco_normalizado: normalized };
 }
 
 // ============================================================================
-// ALERTA DE ALTO VOLUME DE INSERÇÕES (A CADA 5 PONTOS / 60 MIN)
+// ALERTA DE ALTO VOLUME DE INSERÇÕES COM COOLDOWN DE 60 MINUTOS (SEC-02)
 // ============================================================================
 function checkAndSendVolumeAlert_(sheet) {
-  if (!ALERTA_EMAIL || ALERTA_EMAIL.includes("COLE_AQUI")) {
+  const alertEmail = getConfigProperty_("ALERTA_EMAIL", ALERTA_EMAIL);
+  if (!alertEmail) {
     return false;
   }
 
   try {
+    const props = PropertiesService.getScriptProperties();
+    const lastSentTs = Number(props.getProperty("LAST_ALERT_EMAIL_TS") || 0);
+    const nowMs = Date.now();
+    if (lastSentTs && nowMs - lastSentTs < EMAIL_COOLDOWN_MS) {
+      return false;
+    }
+
     const values = sheet.getDataRange().getValues();
     if (values.length <= 1) return false;
 
@@ -447,7 +570,6 @@ function checkAndSendVolumeAlert_(sheet) {
     const idxLat = headers.indexOf("latitude");
     const idxLng = headers.indexOf("longitude");
 
-    const nowMs = Date.now();
     const windowMs = JANELA_ALERTA_MINUTOS * 60 * 1000;
     let registrosUltimaHora = 0;
 
@@ -461,8 +583,7 @@ function checkAndSendVolumeAlert_(sheet) {
       }
     });
 
-    const atingiuMultiplo =
-      totalRegistros > 0 && totalRegistros % LIMITE_PONTOS_ALERTA === 0;
+    const atingiuMultiplo = totalRegistros > 0 && totalRegistros % LIMITE_PONTOS_ALERTA === 0;
     const picoUltimaHora = registrosUltimaHora >= LIMITE_PONTOS_ALERTA;
 
     if (!atingiuMultiplo && !picoUltimaHora) {
@@ -477,12 +598,10 @@ function checkAndSendVolumeAlert_(sheet) {
       const lat = idxLat >= 0 ? row[idxLat] : "";
       const lng = idxLng >= 0 ? row[idxLng] : "";
       const rawDate = idxData >= 0 ? row[idxData] : "";
-      const mapsLink =
-        lat !== "" && lng !== "" ? "https://www.google.com/maps?q=" + lat + "," + lng : "";
+      const mapsLink = lat !== "" && lng !== "" ? "https://www.google.com/maps?q=" + lat + "," + lng : "";
 
       return (
-        (idx + 1) +
-        ". [" + cat + "] " + (end ? end + " — " : "") + desc + "\n" +
+        (idx + 1) + ". [" + cat + "] " + (end ? end + " — " : "") + desc + "\n" +
         "   Data/Hora: " + rawDate + "\n" +
         "   Coordenadas: " + (lat !== "" && lng !== "" ? lat + ", " + lng : "REVISAO_MANUAL") +
         (mapsLink ? " (" + mapsLink + ")" : "")
@@ -497,24 +616,20 @@ function checkAndSendVolumeAlert_(sheet) {
       motivos.push(registrosUltimaHora + " registros nos últimos " + JANELA_ALERTA_MINUTOS + " minutos");
     }
 
-    const assunto =
-      "[RedeRisco] Alerta de alto volume de inserções (" + totalRegistros + " registros)";
-    const corpo =
-      "Olá,\n\n" +
-      "O sistema RedeRisco detectou alto volume de inserções de ocorrências de risco.\n\n" +
-      "Motivo do alerta: " + motivos.join(" e ") + ".\n" +
-      "Total de registros na planilha: " + totalRegistros + "\n" +
-      "Registros nos últimos " + JANELA_ALERTA_MINUTOS + " minutos: " + registrosUltimaHora + "\n\n" +
-      "Últimos locais registrados:\n" +
-      linhasLocais.join("\n\n") +
-      "\n\n--\nAlerta automático RedeRisco (GEOTEC / PPGEO / UFPE)";
-
     MailApp.sendEmail({
-      to: ALERTA_EMAIL,
-      subject: assunto,
-      body: corpo
+      to: alertEmail,
+      subject: "[RedeRisco] Alerta de alto volume de inserções (" + totalRegistros + " registros)",
+      body:
+        "Olá,\n\n" +
+        "O sistema RedeRisco detectou alto volume de inserções.\n\n" +
+        "Motivo: " + motivos.join(" e ") + ".\n" +
+        "Total na planilha: " + totalRegistros + "\n" +
+        "Últimos " + JANELA_ALERTA_MINUTOS + " minutos: " + registrosUltimaHora + "\n\n" +
+        "Últimos registros:\n" + linhasLocais.join("\n\n") +
+        "\n\n--\nAlerta automático RedeRisco (GEOTEC / PPGEO / UFPE)"
     });
 
+    props.setProperty("LAST_ALERT_EMAIL_TS", String(nowMs));
     return true;
   } catch (mailErr) {
     Logger.log("Erro ao enviar alerta por e-mail: " + String(mailErr));
@@ -527,14 +642,10 @@ function checkAndSendVolumeAlert_(sheet) {
 // ============================================================================
 function getOrCreateConfirmationsSheet_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  if (!ss) {
-    throw new Error("Vincule este Apps Script a uma planilha do Google Sheets.");
-  }
+  if (!ss) throw new Error("Planilha não vinculada ao Apps Script.");
 
   let sheet = ss.getSheetByName(CONFIRMATIONS_SHEET_NAME);
-  if (!sheet) {
-    sheet = ss.insertSheet(CONFIRMATIONS_SHEET_NAME);
-  }
+  if (!sheet) sheet = ss.insertSheet(CONFIRMATIONS_SHEET_NAME);
 
   if (sheet.getLastRow() === 0) {
     sheet.appendRow(CONFIRMATION_HEADERS);
@@ -567,7 +678,6 @@ function getConfirmationCountsMap_() {
       const pairKey = pontoId + "::" + deviceId;
       if (uniquePairs[pairKey]) continue;
       uniquePairs[pairKey] = true;
-
       counts[pontoId] = (counts[pontoId] || 0) + 1;
     }
   } catch (err) {
@@ -576,15 +686,14 @@ function getConfirmationCountsMap_() {
   return counts;
 }
 
-function handleCommunityConfirmation_(data) {
-  const pontoId = String(data.ponto_id || "").trim();
-  const comunidade = String(data.comunidade || "").trim();
-  const deviceId = String(data.device_id || "").trim();
-  const deviceType = String(data.device_type || "").trim();
-  const timestamp = data.timestamp || new Date().toISOString();
+function handleCommunityConfirmation_(data, deviceId, deviceType) {
+  const pontoId = sanitizeSheetCell_(data.ponto_id || "", 80);
+  const comunidadeRaw = String(data.comunidade || "").trim();
+  const comunidade = ALLOWED_COMMUNITIES.indexOf(comunidadeRaw) >= 0 ? comunidadeRaw : "Comunidade";
+  const timestamp = new Date().toISOString();
 
   if (!pontoId || !deviceId) {
-    throw new Error("ponto_id e device_id são obrigatórios para confirmar.");
+    throw new Error("VALIDATION: ponto_id e device_id válidos são obrigatórios para confirmar.");
   }
 
   const sheet = getOrCreateConfirmationsSheet_();
@@ -612,7 +721,13 @@ function handleCommunityConfirmation_(data) {
   }
 
   if (!alreadyConfirmed) {
-    sheet.appendRow([timestamp, comunidade, pontoId, deviceId, deviceType]);
+    sheet.appendRow([
+      timestamp,
+      sanitizeSheetCell_(comunidade, 80),
+      pontoId,
+      sanitizeSheetCell_(deviceId, 32),
+      sanitizeSheetCell_(deviceType, 32)
+    ]);
     currentCount += 1;
   }
 
@@ -625,18 +740,14 @@ function handleCommunityConfirmation_(data) {
 }
 
 // ============================================================================
-// PLANILHA, DRIVE E RESPOSTA JSON
+// PLANILHA, UPLOAD SEGURO NO DRIVE (SEC-01) E RESPOSTA JSON
 // ============================================================================
 function getOrCreateSheet_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  if (!ss) {
-    throw new Error("Vincule este Apps Script a uma planilha do Google Sheets.");
-  }
+  if (!ss) throw new Error("Planilha não vinculada ao Apps Script.");
 
   let sheet = ss.getSheetByName(SHEET_NAME);
-  if (!sheet) {
-    sheet = ss.insertSheet(SHEET_NAME);
-  }
+  if (!sheet) sheet = ss.insertSheet(SHEET_NAME);
 
   if (sheet.getLastRow() === 0) {
     sheet.appendRow(HEADERS);
@@ -646,20 +757,51 @@ function getOrCreateSheet_() {
   return sheet;
 }
 
-function savePhotoToDrive_(base64Data, fileName) {
-  const folder = getOrCreateDriveFolder_();
+function verifyImageMagicBytes_(bytes, contentType) {
+  if (!bytes || bytes.length < 12) return false;
+  const b = function (i) { return bytes[i] & 0xFF; };
 
-  let contentType = "image/jpeg";
-  let rawBase64 = base64Data;
+  if (contentType === "image/jpeg") {
+    return b(0) === 0xFF && b(1) === 0xD8 && b(2) === 0xFF;
+  }
+  if (contentType === "image/png") {
+    return b(0) === 0x89 && b(1) === 0x50 && b(2) === 0x4E && b(3) === 0x47;
+  }
+  if (contentType === "image/webp") {
+    return (
+      b(0) === 0x52 && b(1) === 0x49 && b(2) === 0x46 && b(3) === 0x46 &&
+      b(8) === 0x57 && b(9) === 0x45 && b(10) === 0x42 && b(11) === 0x50
+    );
+  }
+  return false;
+}
 
-  const match = base64Data.match(/^data:([^;]+);base64,(.+)$/);
-  if (match) {
-    contentType = match[1];
-    rawBase64 = match[2];
+function savePhotoToDrive_(base64Data) {
+  const match = String(base64Data || "").match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\r\n]+)$/);
+  if (!match) {
+    throw new Error("VALIDATION: Formato de imagem inválido. Envie JPEG, PNG ou WebP.");
+  }
+
+  const contentType = match[1].toLowerCase();
+  const ext = ALLOWED_MIME_EXT[contentType];
+  const rawBase64 = match[2].replace(/\s+/g, "");
+
+  // Limite pré-decodificação (~2 MB em bytes = ~2.75 MB em Base64)
+  if (rawBase64.length > Math.ceil(MAX_PHOTO_BYTES * 1.38)) {
+    throw new Error("VALIDATION: Foto muito grande. O tamanho máximo permitido é 2 MB.");
   }
 
   const bytes = Utilities.base64Decode(rawBase64);
-  const blob = Utilities.newBlob(bytes, contentType, fileName);
+  if (bytes.length > MAX_PHOTO_BYTES) {
+    throw new Error("VALIDATION: Foto excede o limite máximo de 2 MB.");
+  }
+  if (!verifyImageMagicBytes_(bytes, contentType)) {
+    throw new Error("VALIDATION: Arquivo de imagem corrompido ou incompatível com o tipo declarado.");
+  }
+
+  const folder = getOrCreateDriveFolder_();
+  const safeName = "rederisco_" + Utilities.getUuid() + "." + ext;
+  const blob = Utilities.newBlob(bytes, contentType, safeName);
   const file = folder.createFile(blob);
 
   file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
@@ -667,15 +809,13 @@ function savePhotoToDrive_(base64Data, fileName) {
   const fileId = file.getId();
   const imageUrl = "https://drive.google.com/thumbnail?id=" + fileId + "&sz=w1000";
 
-  return {
-    id: fileId,
-    url: imageUrl
-  };
+  return { id: fileId, url: imageUrl };
 }
 
 function getOrCreateDriveFolder_() {
-  if (DRIVE_FOLDER_ID && !DRIVE_FOLDER_ID.includes("COLE_AQUI")) {
-    return DriveApp.getFolderById(DRIVE_FOLDER_ID);
+  const folderId = getConfigProperty_("DRIVE_FOLDER_ID", DRIVE_FOLDER_ID);
+  if (folderId) {
+    return DriveApp.getFolderById(folderId);
   }
 
   const folders = DriveApp.getFoldersByName(DEFAULT_FOLDER_NAME);

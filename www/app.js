@@ -3,6 +3,17 @@
 // ============================================================================
 const APPS_SCRIPT_URL = "COLE_AQUI_A_URL_DO_SEU_GOOGLE_APPS_SCRIPT";
 const HEXACLIMA_URL = "https://hexacloud.com.br/dashboard/?session=GEOTEC";
+const OPEN_METEO_API_URL = "https://api.open-meteo.com/v1/forecast";
+
+// ============================================================================
+// CONTROLE ADMINISTRATIVO DO STATUS DO CICLO (SOMENTE EDIÇÃO PELO ADMIN)
+// Altere o status de qualquer ponto por ID aqui no código, na planilha Google Sheets
+// (coluna status_ciclo) ou na futura dashboard administrativa privada.
+// Valores aceitos: "Registrado" | "Confirmado" | "Encaminhado" | "Resolvido"
+// ============================================================================
+const ADMIN_STATUS_OVERRIDES = {
+  // Exemplo: "nd-01": "Encaminhado",
+};
 
 const HIGH_ACTIVITY_THRESHOLD_24H = 5;
 const WELCOME_SESSION_KEY = "rederisco_welcome_seen";
@@ -10,7 +21,11 @@ const DEVICE_ID_STORAGE_KEY = "rederisco_device_id";
 const DEVICE_FIRST_VISIT_KEY = "rederisco_first_visit";
 const DEVICE_TYPE_STORAGE_KEY = "rederisco_device_type";
 const CONFIRMATIONS_STORAGE_KEY = "rederisco_confirmacoes";
+const OFFLINE_QUEUE_STORAGE_KEY = "rederisco_offline_queue";
 const PWA_DISMISSED_SESSION_KEY = "rederisco_pwa_dismissed";
+const WEATHER_CACHE_TTL_MS = 15 * 60 * 1000;
+const ALLOWED_PHOTO_MIMES = ["image/jpeg", "image/png", "image/webp"];
+const ALLOWED_PHOTO_HOSTS = ["drive.google.com", "lh3.googleusercontent.com"];
 
 // Configuração Multi-Comunidade (3 comunidades preservadas na barra inferior)
 const COMMUNITIES = {
@@ -80,6 +95,7 @@ let satelliteLayerGroup = null;
 let osmLayer = null;
 let activeBaseLayer = "satellite";
 let pointsLayerGroup = null;
+let manchaLayer = null;
 let boundaryLayer = null;
 let userLocationMarker = null;
 let allPoints = [];
@@ -92,7 +108,9 @@ let hexaclimaLoaded = false;
 // Cache em memória para trocas instantâneas e fluidas (60 FPS) entre comunidades
 const kmlGeoJsonCache = {};
 const localDatasetCache = {};
+const weatherCache = {};
 let pendingRenderAfterMove = null;
+let isSyncingOfflineQueue = false;
 
 // Identificação silenciosa (Nível 1), confirmações comunitárias e PWA
 let deviceIdentity = null;
@@ -113,6 +131,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initWelcomeModal();
   initNavigation();
   initHexaClimaOverlay();
+  initWeatherModal();
   initSummaryModal();
   initMap();
   initMapControls();
@@ -121,6 +140,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initPinPlacementMode();
   initRegisterModal();
   initPopupConfirmationDelegation();
+  initOfflineQueueSync();
 
   // Ativa a comunidade inicial sem flyTo brusco na primeira carga
   activateCommunity(activeCommunityId, { silentToast: true, animateCamera: false });
@@ -141,8 +161,16 @@ function detectDeviceType() {
 function generateRandomDeviceId() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let suffix = "";
-  for (let i = 0; i < 6; i++) {
-    suffix += chars.charAt(Math.floor(Math.random() * chars.length));
+  if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(6);
+    window.crypto.getRandomValues(bytes);
+    for (let i = 0; i < bytes.length; i++) {
+      suffix += chars.charAt(bytes[i] % chars.length);
+    }
+  } else {
+    for (let i = 0; i < 6; i++) {
+      suffix += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
   }
   return "USR-" + suffix;
 }
@@ -610,14 +638,18 @@ async function activateCommunity(communityId, { silentToast = true, animateCamer
   renderLegendAndFilterPills();
   updateFilterBadge();
 
-  // Limpa marcadores antigos antes de mover a câmera para evitar repintura pesada durante o voo
+  // Limpa marcadores antigos e camada de mancha antes de mover a câmera
   if (pointsLayerGroup) {
     pointsLayerGroup.clearLayers();
   }
+  clearManchaOcorrenciaLayer();
   if (pendingRenderAfterMove) {
     clearTimeout(pendingRenderAfterMove);
     pendingRenderAfterMove = null;
   }
+
+  // Atualiza temperatura e previsão de chuva (3 dias) em segundo plano sem travar a câmera
+  loadCommunityWeather(comm);
 
   // Carrega KML e pontos em paralelo (com cache em memória) e faz UMA ÚNICA transição suave de câmera
   const [boundaryBounds] = await Promise.all([
@@ -788,7 +820,8 @@ function renderCommunitySummary() {
   // Barras horizontais coloridas usando as regras oficiais de www/formatRules.js
   if (chartsEl && window.FormatRules) {
     chartsEl.innerHTML = "";
-    const themesToDisplay = comm.summaryThemes || [window.FormatRules.getDefaultThemeId(comm.id)];
+    const baseThemes = comm.summaryThemes || [window.FormatRules.getDefaultThemeId(comm.id)];
+    const themesToDisplay = baseThemes.includes("status_ciclo") ? baseThemes : baseThemes.concat(["status_ciclo"]);
 
     themesToDisplay.forEach((themeId) => {
       const themeDef = window.FormatRules.getThemeDefinition(comm.id, themeId);
@@ -799,7 +832,11 @@ function renderCommunitySummary() {
       });
 
       allPoints.forEach((pt) => {
-        const rule = window.FormatRules.resolveRule(pt, comm.id, themeId);
+        const lat = parseFloat(pt.latitude);
+        const lng = parseFloat(pt.longitude);
+        const pid = getPointUniqueId(pt, Number.isFinite(lat) ? lat : 0, Number.isFinite(lng) ? lng : 0);
+        const enriched = Object.assign({}, pt, { status_ciclo: getPointLifecycleStatus(pt, pid) });
+        const rule = window.FormatRules.resolveRule(enriched, comm.id, themeId);
         if (counts[rule.id] !== undefined) {
           counts[rule.id] += 1;
         }
@@ -920,19 +957,21 @@ function renderLegendAndFilterPills() {
     allBtn.type = "button";
     allBtn.className = "filter-pill" + (activeRuleFilter === "Todos" ? " active" : "");
     allBtn.dataset.ruleId = "Todos";
-    allBtn.textContent = "Todos";
+    allBtn.textContent = themeDef.mode === "heatmap" ? "Todas as ocorrências" : "Todos";
     filtersContainer.appendChild(allBtn);
 
-    items.forEach((item) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "filter-pill" + (activeRuleFilter === item.id ? " active" : "");
-      btn.dataset.ruleId = item.id;
-      btn.innerHTML =
-        `<span class="pill-dot" style="background:${item.color}"></span>` +
-        escapeHtml(item.label);
-      filtersContainer.appendChild(btn);
-    });
+    if (themeDef.mode !== "heatmap") {
+      items.forEach((item) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "filter-pill" + (activeRuleFilter === item.id ? " active" : "");
+        btn.dataset.ruleId = item.id;
+        btn.innerHTML =
+          `<span class="pill-dot" style="background:${item.color}"></span>` +
+          escapeHtml(item.label);
+        filtersContainer.appendChild(btn);
+      });
+    }
   }
 }
 
@@ -1267,7 +1306,7 @@ async function loadRiskPoints({ silentIfUnconfigured = false, deferRender = fals
 
   // Usa cache em memória para trocas instantâneas entre comunidades
   if (isLocalMode && !forceRefresh && localDatasetCache[comm.id]) {
-    allPoints = localDatasetCache[comm.id];
+    allPoints = mergeOfflinePointsForCommunity(localDatasetCache[comm.id], comm);
     if (!deferRender) renderRiskPoints();
     checkHighActivityAlert(allPoints);
     return;
@@ -1299,7 +1338,7 @@ async function loadRiskPoints({ silentIfUnconfigured = false, deferRender = fals
 
     if (comm.id !== activeCommunityId) return;
 
-    allPoints = list;
+    allPoints = mergeOfflinePointsForCommunity(list, comm);
     if (!deferRender) renderRiskPoints();
     checkHighActivityAlert(allPoints);
 
@@ -1320,10 +1359,179 @@ async function loadRiskPoints({ silentIfUnconfigured = false, deferRender = fals
   }
 }
 
+function getPointLifecycleStatus(point, pointId) {
+  if (pointId && ADMIN_STATUS_OVERRIDES[pointId]) {
+    return ADMIN_STATUS_OVERRIDES[pointId];
+  }
+  if (point && point.id && ADMIN_STATUS_OVERRIDES[String(point.id)]) {
+    return ADMIN_STATUS_OVERRIDES[String(point.id)];
+  }
+  return (point && point.status_ciclo) || "Registrado";
+}
+
+function clearManchaOcorrenciaLayer() {
+  if (manchaLayer && map && map.hasLayer(manchaLayer)) {
+    map.removeLayer(manchaLayer);
+  }
+  manchaLayer = null;
+}
+
+/**
+ * Camada Canvas leve para a legenda "Mancha de Ocorrência" (sem dependências externas).
+ * Ativada apenas quando o usuário escolhe "Mancha de Ocorrência" no seletor da legenda.
+ */
+function createManchaCanvasLayer(latLngs) {
+  const ManchaLayer = L.Layer.extend({
+    initialize: function (points) {
+      this._points = points || [];
+    },
+    onAdd: function (leafletMap) {
+      this._map = leafletMap;
+      const canvas = L.DomUtil.create("canvas", "leaflet-layer mancha-canvas-layer");
+      canvas.style.position = "absolute";
+      canvas.style.top = "0";
+      canvas.style.left = "0";
+      this._canvas = canvas;
+      leafletMap.getPanes().overlayPane.appendChild(canvas);
+      leafletMap.on("moveend zoomend resize", this._redraw, this);
+      this._redraw();
+    },
+    onRemove: function (leafletMap) {
+      leafletMap.off("moveend zoomend resize", this._redraw, this);
+      if (this._canvas && this._canvas.parentNode) {
+        this._canvas.parentNode.removeChild(this._canvas);
+      }
+      this._canvas = null;
+      this._map = null;
+    },
+    _redraw: function () {
+      if (!this._map || !this._canvas) return;
+      const size = this._map.getSize();
+      const topLeft = this._map.containerPointToLayerPoint([0, 0]);
+      L.DomUtil.setPosition(this._canvas, topLeft);
+      this._canvas.width = size.x;
+      this._canvas.height = size.y;
+
+      const ctx = this._canvas.getContext("2d");
+      ctx.clearRect(0, 0, size.x, size.y);
+      if (!this._points.length) return;
+
+      // 1. Acumula intensidade em canal alpha para calcular densidade espacial real
+      const zoom = this._map.getZoom();
+      const radius = Math.max(24, Math.min(54, 18 + (zoom - 12) * 7));
+      const shadowCanvas = document.createElement("canvas");
+      shadowCanvas.width = size.x;
+      shadowCanvas.height = size.y;
+      const sctx = shadowCanvas.getContext("2d");
+
+      for (let i = 0; i < this._points.length; i++) {
+        const pt = this._map.latLngToContainerPoint(this._points[i]);
+        if (pt.x < -radius || pt.y < -radius || pt.x > size.x + radius || pt.y > size.y + radius) {
+          continue;
+        }
+        const grad = sctx.createRadialGradient(pt.x, pt.y, 2, pt.x, pt.y, radius);
+        grad.addColorStop(0, "rgba(0, 0, 0, 0.38)");
+        grad.addColorStop(0.55, "rgba(0, 0, 0, 0.16)");
+        grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+        sctx.fillStyle = grad;
+        sctx.beginPath();
+        sctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+        sctx.fill();
+      }
+
+      // 2. Coloriza gradiente: verde suave -> amarelo/âmbar -> vermelho nas manchas densas
+      const imgData = sctx.getImageData(0, 0, size.x, size.y);
+      const data = imgData.data;
+      for (let p = 0; p < data.length; p += 4) {
+        const alpha = data[p + 3];
+        if (alpha < 10) {
+          data[p + 3] = 0;
+          continue;
+        }
+        const t = Math.min(1, alpha / 195);
+        let r, g, b;
+        if (t < 0.42) {
+          const k = t / 0.42;
+          r = Math.round(34 + (245 - 34) * k);
+          g = Math.round(197 + (195 - 197) * k);
+          b = Math.round(94 + (38 - 94) * k);
+        } else if (t < 0.75) {
+          const k = (t - 0.42) / 0.33;
+          r = Math.round(245 + (234 - 245) * k);
+          g = Math.round(195 + (88 - 195) * k);
+          b = Math.round(38 + (12 - 38) * k);
+        } else {
+          const k = (t - 0.75) / 0.25;
+          r = Math.round(234 + (220 - 234) * k);
+          g = Math.round(88 + (38 - 88) * k);
+          b = Math.round(12 + (38 - 12) * k);
+        }
+        data[p] = r;
+        data[p + 1] = g;
+        data[p + 2] = b;
+        data[p + 3] = Math.min(205, Math.round(45 + t * 160));
+      }
+      ctx.putImageData(imgData, 0, 0);
+    }
+  });
+  return new ManchaLayer(latLngs);
+}
+
 function renderRiskPoints() {
   if (!pointsLayerGroup || !window.FormatRules) return;
   pointsLayerGroup.clearLayers();
+  clearManchaOcorrenciaLayer();
 
+  const themeDef = window.FormatRules.getThemeDefinition(activeCommunityId, activeThemeId);
+  const isManchaMode = themeDef && themeDef.mode === "heatmap";
+  const isMobileViewport = window.innerWidth <= 540;
+  const popupOpts = {
+    maxWidth: isMobileViewport ? 272 : 300,
+    maxHeight: isMobileViewport ? 300 : 380,
+    autoPan: true,
+    autoPanPaddingTopLeft: L.point(14, isMobileViewport ? 118 : 92),
+    autoPanPaddingBottomRight: L.point(14, isMobileViewport ? 96 : 86)
+  };
+
+  // Modo "Mancha de Ocorrência" (somente quando selecionado explicitamente na legenda)
+  if (isManchaMode && map) {
+    const heatCoords = [];
+    const defaultThemeId = window.FormatRules.getDefaultThemeId(activeCommunityId);
+
+    allPoints.forEach((point) => {
+      const lat = parseFloat(point.latitude);
+      const lng = parseFloat(point.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+      heatCoords.push([lat, lng]);
+      const pointId = getPointUniqueId(point, lat, lng);
+      const enriched = Object.assign({}, point, { status_ciclo: getPointLifecycleStatus(point, pointId) });
+      const fallbackRule = window.FormatRules.resolveRule(enriched, activeCommunityId, defaultThemeId);
+
+      // Pontos sutis clicáveis sobre a mancha para não perder acesso individual aos relatos
+      const dot = L.circleMarker([lat, lng], {
+        radius: 4.5,
+        fillColor: "#ffffff",
+        color: "#0f172a",
+        weight: 1.5,
+        fillOpacity: 0.85,
+        opacity: 0.65
+      });
+      dot._pointId = pointId;
+      dot._pointData = enriched;
+      dot._pointRule = fallbackRule;
+      dot._pointLat = lat;
+      dot._pointLng = lng;
+      dot.bindPopup(buildPointPopup(enriched, fallbackRule, lat, lng), popupOpts);
+      dot.addTo(pointsLayerGroup);
+    });
+
+    manchaLayer = createManchaCanvasLayer(heatCoords);
+    manchaLayer.addTo(map);
+    return;
+  }
+
+  // Modo padrão: pinos individuais sem agrupamento
   const coordBuckets = {};
   let renderedIndex = 0;
 
@@ -1332,7 +1540,9 @@ function renderRiskPoints() {
     const lng = parseFloat(point.longitude);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
 
-    const rule = window.FormatRules.resolveRule(point, activeCommunityId, activeThemeId);
+    const pointId = getPointUniqueId(point, lat, lng);
+    const enriched = Object.assign({}, point, { status_ciclo: getPointLifecycleStatus(point, pointId) });
+    const rule = window.FormatRules.resolveRule(enriched, activeCommunityId, activeThemeId);
     if (activeRuleFilter !== "Todos" && rule.id !== activeRuleFilter) {
       return;
     }
@@ -1355,25 +1565,17 @@ function renderRiskPoints() {
     const delayMs = (renderedIndex % 16) * 20;
     renderedIndex += 1;
 
-    const pointId = getPointUniqueId(point, lat, lng);
     const marker = L.marker([displayLat, displayLng], {
       icon: getPinIconForRule(rule, false, delayMs)
     });
 
     marker._pointId = pointId;
-    marker._pointData = point;
+    marker._pointData = enriched;
     marker._pointRule = rule;
     marker._pointLat = lat;
     marker._pointLng = lng;
 
-    const isMobileViewport = window.innerWidth <= 540;
-    marker.bindPopup(buildPointPopup(point, rule, lat, lng), {
-      maxWidth: isMobileViewport ? 272 : 300,
-      maxHeight: isMobileViewport ? 300 : 380,
-      autoPan: true,
-      autoPanPaddingTopLeft: L.point(14, isMobileViewport ? 118 : 92),
-      autoPanPaddingBottomRight: L.point(14, isMobileViewport ? 96 : 86)
-    });
+    marker.bindPopup(buildPointPopup(enriched, rule, lat, lng), popupOpts);
     marker.addTo(pointsLayerGroup);
   });
 }
@@ -1395,25 +1597,39 @@ function formatGeoStatusBadge(status) {
   return "";
 }
 
+function isSafeAllowedPhotoUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || "").trim());
+    if (parsed.protocol !== "https:") return false;
+    return ALLOWED_PHOTO_HOSTS.includes(parsed.hostname.toLowerCase());
+  } catch (_) {
+    return false;
+  }
+}
+
 function normalizeDrivePhotoLinks(rawUrl, rawOriginalUrl) {
   const url = String(rawUrl || "").trim();
-  const orig = String(rawOriginalUrl || url).trim();
+  const orig = String(rawOriginalUrl || "").trim();
   if (!url) return null;
 
   const idMatch =
-    url.match(/[?&]id=([a-zA-Z0-9_-]+)/) || url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+    url.match(/[?&]id=([a-zA-Z0-9_-]{10,})/) || url.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/);
 
   if (idMatch && idMatch[1]) {
     const fileId = idMatch[1];
+    const safeFull =
+      orig && isSafeAllowedPhotoUrl(orig)
+        ? orig
+        : `https://drive.google.com/file/d/${fileId}/view`;
     return {
       thumbUrl: `https://drive.google.com/thumbnail?id=${fileId}&sz=w600`,
-      fullUrl:
-        orig && orig.startsWith("http") ? orig : `https://drive.google.com/file/d/${fileId}/view`
+      fullUrl: safeFull
     };
   }
 
-  if (url.startsWith("http")) {
-    return { thumbUrl: url, fullUrl: orig || url };
+  if (isSafeAllowedPhotoUrl(url)) {
+    const safeFull = orig && isSafeAllowedPhotoUrl(orig) ? orig : url;
+    return { thumbUrl: url, fullUrl: safeFull };
   }
 
   return null;
@@ -1427,9 +1643,23 @@ function appendFieldHtml(label, value) {
 
 function buildPointPopup(point, rule, lat, lng) {
   const dateStr = point.data_hora ? formatDateTime(point.data_hora) : "";
+  const pointId = getPointUniqueId(point, lat, lng);
+  const statusStr = getPointLifecycleStatus(point, pointId);
+  const statusMeta = window.FormatRules?.getLifecycleStatusMeta
+    ? window.FormatRules.getLifecycleStatusMeta(statusStr)
+    : { label: statusStr, color: "#64748b", bg: "#f1f5f9", text: "#334155" };
 
   let html = '<div class="popup-card">';
-  html += `<span class="popup-badge" style="background:${rule.color}">${escapeHtml(rule.shortLabel || point.categoria || "Registro")}</span>`;
+  html += '<div class="popup-status-row">';
+  html += `<span class="popup-badge" style="background:${rule.color};margin-bottom:0">${escapeHtml(rule.shortLabel || point.categoria || "Registro")}</span>`;
+  html += `<span class="popup-lifecycle-badge" style="background:${statusMeta.bg};color:${statusMeta.text}" title="Status do ciclo gerenciado pela coordenação">`;
+  html += `<span class="popup-lifecycle-dot" style="background:${statusMeta.color}"></span>`;
+  html += `<span>${escapeHtml(statusMeta.label)}</span>`;
+  html += "</span>";
+  if (point._pendingOffline) {
+    html += '<span class="popup-offline-badge">Pendente offline</span>';
+  }
+  html += "</div>";
 
   if (point.endereco) {
     html += `<h4 class="popup-title">${escapeHtml(point.endereco)}</h4>`;
@@ -1476,7 +1706,6 @@ function buildPointPopup(point, rule, lat, lng) {
     html += "</a>";
   }
 
-  const pointId = getPointUniqueId(point, lat, lng);
   html += buildConfirmBarHtml(pointId, point);
 
   html += "</div>";
@@ -1709,13 +1938,26 @@ function handleFileInputPhoto(event) {
   const file = event.target.files?.[0];
   if (!file) return;
 
+  if (!ALLOWED_PHOTO_MIMES.includes(String(file.type || "").toLowerCase())) {
+    showFormStatus("Formato não suportado. Envie uma imagem JPEG, PNG ou WebP.", "error");
+    event.target.value = "";
+    return;
+  }
+
+  if (file.size > 12 * 1024 * 1024) {
+    showFormStatus("A imagem selecionada é muito grande (máximo 12 MB).", "error");
+    event.target.value = "";
+    return;
+  }
+
   const reader = new FileReader();
   reader.onload = async (e) => {
     try {
       const compressed = await compressDataUrl(e.target.result, 1280, 0.75);
       setPhotoPreview(compressed);
     } catch (_) {
-      setPhotoPreview(e.target.result);
+      clearPhotoPreview();
+      showFormStatus("Não foi possível processar a imagem. Tente outra foto JPEG ou PNG.", "error");
     }
   };
   reader.readAsDataURL(file);
@@ -1857,10 +2099,46 @@ function initRegisterModal() {
       return;
     }
 
-    if (!isAppsScriptConfigured()) {
-      showFormStatus(
-        "Configure a constante APPS_SCRIPT_URL no topo de www/app.js para enviar novos registros à planilha.",
-        "error"
+    if (descricao.length > 1000) {
+      showFormStatus("A descrição deve ter no máximo 1000 caracteres.", "error");
+      return;
+    }
+
+    const identity = deviceIdentity || getOrCreateDeviceIdentity();
+    const payload = {
+      id: "offline-" + Date.now() + "-" + Math.floor(Math.random() * 1000),
+      data_hora: new Date().toISOString(),
+      comunidade: comm.name,
+      comunidade_id: comm.id,
+      categoria,
+      altura_agua: alturaAgua,
+      descricao,
+      latitude,
+      longitude,
+      precisao: null,
+      geo_status: "VALIDADO_MAPA",
+      status_ciclo: "Registrado",
+      device_id: identity.device_id,
+      device_type: identity.device_type,
+      foto_base64: currentPhotoDataUrl || "",
+      foto_nome: currentPhotoDataUrl ? `rederisco_${Date.now()}.jpg` : ""
+    };
+
+    // Se estiver offline (ou sem Apps Script configurado ainda), salva na fila offline local
+    if (!navigator.onLine || !isAppsScriptConfigured()) {
+      enqueueOfflineOccurrence(payload);
+      allPoints = mergeOfflinePointsForCommunity(allPoints, comm);
+      renderRiskPoints();
+      form.reset();
+      alturaGroup.classList.add("hidden");
+      clearPhotoPreview();
+      closeRegisterModal();
+      showToast(
+        !navigator.onLine
+          ? "Sem internet: registro salvo no aparelho e será enviado ao reconectar."
+          : "Registro salvo localmente no aparelho.",
+        false,
+        3600
       );
       return;
     }
@@ -1869,23 +2147,6 @@ function initRegisterModal() {
     submitBtn.disabled = true;
     submitBtn.textContent = "Enviando...";
     showFormStatus("Enviando registro para a nuvem...", "info");
-
-    const identity = deviceIdentity || getOrCreateDeviceIdentity();
-    const payload = {
-      data_hora: new Date().toISOString(),
-      comunidade: comm.name,
-      categoria,
-      altura_agua: alturaAgua,
-      descricao,
-      latitude,
-      longitude,
-      precisao: null,
-      geo_status: "VALIDADO_MAPA",
-      device_id: identity.device_id,
-      device_type: identity.device_type,
-      foto_base64: currentPhotoDataUrl || "",
-      foto_nome: currentPhotoDataUrl ? `rederisco_${Date.now()}.jpg` : ""
-    };
 
     try {
       const response = await fetch(APPS_SCRIPT_URL, {
@@ -1912,7 +2173,15 @@ function initRegisterModal() {
       showToast("Ocorrência registrada com sucesso!", false, 2800);
       loadRiskPoints({ silentIfUnconfigured: true });
     } catch (err) {
-      showFormStatus("Falha ao enviar registro: " + err.message, "error");
+      // Queda de conexão durante envio -> salva automaticamente na fila offline
+      enqueueOfflineOccurrence(payload);
+      allPoints = mergeOfflinePointsForCommunity(allPoints, comm);
+      renderRiskPoints();
+      form.reset();
+      alturaGroup.classList.add("hidden");
+      clearPhotoPreview();
+      closeRegisterModal();
+      showToast("Conexão instável: registro salvo offline para envio automático.", false, 3600);
     } finally {
       submitBtn.disabled = false;
       submitBtn.textContent = "Enviar Registro";
@@ -1946,5 +2215,355 @@ function formatDateTime(isoString) {
     return date.toLocaleString("pt-BR");
   } catch (_) {
     return isoString;
+  }
+}
+
+// ============================================================================
+// CLIMA E PREVISÃO PLUVIOMÉTRICA (3 DIAS — OPEN-METEO, TOM CALMO E INFORMATIVO)
+// ============================================================================
+function initWeatherModal() {
+  const openBtn = document.getElementById("btn-open-weather");
+  const closeBtn = document.getElementById("btn-close-weather");
+  const modal = document.getElementById("weather-modal");
+  if (!openBtn || !modal) return;
+
+  openBtn.addEventListener("click", () => {
+    const comm = getActiveCommunity();
+    modal.classList.remove("hidden");
+    const cached = weatherCache[comm.id];
+    if (cached && cached.data) {
+      renderWeatherModal(comm, cached.data);
+    } else {
+      loadCommunityWeather(comm, true);
+    }
+  });
+
+  const closeModal = () => modal.classList.add("hidden");
+  closeBtn?.addEventListener("click", closeModal);
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closeModal();
+  });
+}
+
+function describeWmoCode(code) {
+  const c = Number(code);
+  if (c === 0) return { emoji: "☀️", label: "Céu limpo" };
+  if (c === 1 || c === 2) return { emoji: "⛅", label: "Parcialmente nublado" };
+  if (c === 3) return { emoji: "☁️", label: "Nublado" };
+  if (c === 45 || c === 48) return { emoji: "🌫️", label: "Neblina" };
+  if (c >= 51 && c <= 57) return { emoji: "🌦️", label: "Garoa leve" };
+  if (c >= 61 && c <= 65) return { emoji: "🌧️", label: "Chuva" };
+  if (c >= 80 && c <= 82) return { emoji: "🌦️", label: "Pancadas de chuva" };
+  if (c >= 95) return { emoji: "⛈️", label: "Chuva com trovoadas" };
+  return { emoji: "⛅", label: "Tempo variável" };
+}
+
+/**
+ * Classificação serena e informativa da situação pluviométrica (sem alarmismo).
+ */
+function classifyCalmWeatherSituation(weatherData) {
+  const dailyRain = Array.isArray(weatherData?.daily?.precipitation_sum)
+    ? weatherData.daily.precipitation_sum
+    : [];
+  const todayRain = Number(dailyRain[0] || 0);
+  const nextDaysPeak = Math.max(todayRain, Number(dailyRain[1] || 0), Number(dailyRain[2] || 0));
+  const currentRain = Number(weatherData?.current?.precipitation || 0);
+
+  if (todayRain >= 50 || currentRain >= 15) {
+    return {
+      levelClass: "weather-level-heavy",
+      dotClass: "weather-dot-heavy",
+      icon: "🌧️",
+      label: "Chuva volumosa prevista",
+      desc: "Previsão de acumulado mais alto de chuva no período. Acompanhe a rotina da comunidade e planeje deslocamentos com tranquilidade."
+    };
+  }
+  if (todayRain >= 25 || nextDaysPeak >= 30 || currentRain >= 5) {
+    return {
+      levelClass: "weather-level-moderate",
+      dotClass: "weather-dot-moderate",
+      icon: "🌦️",
+      label: "Atenção pluviométrica",
+      desc: "Há previsão de chuva mais constante nos próximos dias. Vale acompanhar pontos com histórico de acúmulo de água na comunidade."
+    };
+  }
+  if (todayRain >= 5 || nextDaysPeak >= 8 || currentRain >= 0.5) {
+    return {
+      levelClass: "weather-level-light",
+      dotClass: "weather-dot-light",
+      icon: "🌦️",
+      label: "Chuva leve a moderada",
+      desc: "Possibilidade de pancadas passageiras ao longo dos próximos dias. Condições típicas e acompanháveis normalmente."
+    };
+  }
+  return {
+    levelClass: "weather-level-stable",
+    dotClass: "weather-dot-stable",
+    icon: "⛅",
+    label: "Tempo estável",
+    desc: "Sem previsão de acumulados relevantes de chuva nos próximos dias. Condições tranquilas para a comunidade."
+  };
+}
+
+function formatForecastDayLabel(isoDate, index) {
+  if (index === 0) return "Hoje";
+  if (index === 1) return "Amanhã";
+  try {
+    const parts = String(isoDate).split("-");
+    const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    const weekday = d.toLocaleDateString("pt-BR", { weekday: "short" }).replace(/\.$/, "");
+    const dayMonth = d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
+    return weekday.charAt(0).toUpperCase() + weekday.slice(1) + " (" + dayMonth + ")";
+  } catch (_) {
+    return String(isoDate);
+  }
+}
+
+function renderWeatherTrigger(weatherData) {
+  const tempEl = document.getElementById("weather-btn-temp");
+  const iconEl = document.getElementById("weather-btn-icon");
+  const dotEl = document.getElementById("weather-status-dot");
+  if (!tempEl || !iconEl || !dotEl) return;
+
+  if (!weatherData || !weatherData.current) {
+    tempEl.textContent = "--°";
+    iconEl.textContent = "⛅";
+    dotEl.className = "weather-status-dot weather-dot-stable";
+    return;
+  }
+
+  const tempVal = Math.round(Number(weatherData.current.temperature_2m));
+  const wmo = describeWmoCode(weatherData.current.weather_code);
+  const sit = classifyCalmWeatherSituation(weatherData);
+
+  tempEl.textContent = Number.isFinite(tempVal) ? `${tempVal}°` : "--°";
+  iconEl.textContent = wmo.emoji;
+  dotEl.className = `weather-status-dot ${sit.dotClass}`;
+}
+
+function renderWeatherModal(comm, weatherData) {
+  const titleEl = document.getElementById("weather-modal-title");
+  const subtitleEl = document.getElementById("weather-modal-subtitle");
+  const sitCard = document.getElementById("weather-situation-card");
+  const sitIcon = document.getElementById("weather-situation-icon");
+  const sitLabel = document.getElementById("weather-situation-label");
+  const sitDesc = document.getElementById("weather-situation-desc");
+  const kpiEl = document.getElementById("weather-current-kpis");
+  const listEl = document.getElementById("weather-forecast-list");
+
+  if (titleEl) titleEl.textContent = `Clima — ${comm.shortTitle}`;
+  if (subtitleEl) subtitleEl.textContent = `${comm.name} • Previsão de 3 dias`;
+
+  if (!weatherData || !weatherData.current || !weatherData.daily) {
+    if (sitCard) sitCard.className = "weather-situation-card weather-level-stable";
+    if (sitIcon) sitIcon.textContent = "☁️";
+    if (sitLabel) sitLabel.textContent = "Dados indisponíveis no momento";
+    if (sitDesc) {
+      sitDesc.textContent =
+        "Não foi possível consultar a previsão agora (verifique sua conexão). Os dados do mapa continuam acessíveis.";
+    }
+    if (listEl) listEl.innerHTML = "";
+    return;
+  }
+
+  const sit = classifyCalmWeatherSituation(weatherData);
+  if (sitCard) sitCard.className = `weather-situation-card ${sit.levelClass}`;
+  if (sitIcon) sitIcon.textContent = sit.icon;
+  if (sitLabel) sitLabel.textContent = sit.label;
+  if (sitDesc) sitDesc.textContent = sit.desc;
+
+  const tempNow = Number(weatherData.current.temperature_2m);
+  const humidityNow = Number(weatherData.current.relative_humidity_2m);
+  const rainNow = Number(weatherData.current.precipitation || 0);
+
+  if (kpiEl) {
+    kpiEl.innerHTML = `
+      <div class="summary-kpi-card">
+        <span class="summary-kpi-value">${Number.isFinite(tempNow) ? tempNow.toFixed(1) + "°C" : "--"}</span>
+        <span class="summary-kpi-label">Temperatura</span>
+      </div>
+      <div class="summary-kpi-card">
+        <span class="summary-kpi-value" style="color:#0369a1">${Number.isFinite(humidityNow) ? Math.round(humidityNow) + "%" : "--"}</span>
+        <span class="summary-kpi-label">Umidade</span>
+      </div>
+      <div class="summary-kpi-card">
+        <span class="summary-kpi-value" style="color:#1d4ed8">${rainNow.toFixed(1)} mm</span>
+        <span class="summary-kpi-label">Chuva agora</span>
+      </div>
+    `;
+  }
+
+  if (listEl) {
+    const times = weatherData.daily.time || [];
+    const codes = weatherData.daily.weather_code || [];
+    const maxTemps = weatherData.daily.temperature_2m_max || [];
+    const minTemps = weatherData.daily.temperature_2m_min || [];
+    const rainSums = weatherData.daily.precipitation_sum || [];
+    const rainProbs = weatherData.daily.precipitation_probability_max || [];
+
+    const count = Math.min(3, times.length);
+    let html = "";
+    for (let i = 0; i < count; i++) {
+      const wmo = describeWmoCode(codes[i]);
+      const mm = Number(rainSums[i] || 0);
+      const prob = Number(rainProbs[i] || 0);
+      const tMax = Math.round(Number(maxTemps[i]));
+      const tMin = Math.round(Number(minTemps[i]));
+      const barPct = Math.min(100, Math.max(mm > 0 ? 8 : 0, Math.round((mm / 50) * 100)));
+
+      html += `
+        <div class="weather-day-row">
+          <div class="weather-day-top">
+            <div class="weather-day-left">
+              <span class="weather-day-emoji" aria-hidden="true">${wmo.emoji}</span>
+              <div>
+                <div class="weather-day-name">${escapeHtml(formatForecastDayLabel(times[i], i))}</div>
+                <div class="weather-day-cond">${escapeHtml(wmo.label)}</div>
+              </div>
+            </div>
+            <div class="weather-day-metrics">
+              <div class="weather-day-rain">${mm.toFixed(1)} mm &bull; ${Math.round(prob)}%</div>
+              <div class="weather-day-temps">${Number.isFinite(tMin) ? tMin : "--"}° / ${Number.isFinite(tMax) ? tMax : "--"}°</div>
+            </div>
+          </div>
+          <div class="weather-rain-bar-track">
+            <div class="weather-rain-bar-fill" style="width:${barPct}%"></div>
+          </div>
+        </div>
+      `;
+    }
+    listEl.innerHTML = html;
+  }
+}
+
+async function loadCommunityWeather(comm, updateModalIfOpen = false) {
+  if (!comm || !Array.isArray(comm.center)) return;
+
+  const cached = weatherCache[comm.id];
+  if (cached && Date.now() - cached.fetchedAt < WEATHER_CACHE_TTL_MS) {
+    if (comm.id === activeCommunityId) {
+      renderWeatherTrigger(cached.data);
+      if (updateModalIfOpen) renderWeatherModal(comm, cached.data);
+    }
+    return;
+  }
+
+  const [lat, lng] = comm.center;
+  const params = new URLSearchParams({
+    latitude: lat.toFixed(4),
+    longitude: lng.toFixed(4),
+    current: "temperature_2m,relative_humidity_2m,precipitation,weather_code",
+    daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max",
+    forecast_days: "3",
+    timezone: "America/Recife"
+  });
+
+  try {
+    const res = await fetch(`${OPEN_METEO_API_URL}?${params.toString()}`);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    weatherCache[comm.id] = { fetchedAt: Date.now(), data };
+
+    if (comm.id === activeCommunityId) {
+      renderWeatherTrigger(data);
+      const modal = document.getElementById("weather-modal");
+      if (updateModalIfOpen || (modal && !modal.classList.contains("hidden"))) {
+        renderWeatherModal(comm, data);
+      }
+    }
+  } catch (_) {
+    if (comm.id === activeCommunityId) {
+      renderWeatherTrigger(null);
+      if (updateModalIfOpen) renderWeatherModal(comm, null);
+    }
+  }
+}
+
+// ============================================================================
+// FILA OFFLINE DE OCORRÊNCIAS (SALVA NO APARELHO E ENVIA AO RECONECTAR)
+// ============================================================================
+function getOfflineQueue() {
+  try {
+    const raw = localStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveOfflineQueue(list) {
+  try {
+    localStorage.setItem(OFFLINE_QUEUE_STORAGE_KEY, JSON.stringify(list.slice(-30)));
+  } catch (_) {
+    // Se exceder cota com foto grande, tenta salvar sem a foto para não perder o relato
+    try {
+      const compact = list.slice(-20).map((item) => Object.assign({}, item, { foto_base64: "" }));
+      localStorage.setItem(OFFLINE_QUEUE_STORAGE_KEY, JSON.stringify(compact));
+    } catch (_) {}
+  }
+}
+
+function enqueueOfflineOccurrence(payload) {
+  const queue = getOfflineQueue();
+  queue.push(Object.assign({}, payload, { _pendingOffline: true }));
+  saveOfflineQueue(queue);
+}
+
+function mergeOfflinePointsForCommunity(baseList, comm) {
+  const list = Array.isArray(baseList) ? baseList.slice() : [];
+  const queue = getOfflineQueue().filter(
+    (item) => item && (item.comunidade_id === comm.id || item.comunidade === comm.name)
+  );
+  const existingIds = new Set(list.map((p) => String(p.id || "")));
+  queue.forEach((q) => {
+    if (!existingIds.has(String(q.id || ""))) {
+      list.push(Object.assign({}, q, { _pendingOffline: true }));
+    }
+  });
+  return list;
+}
+
+function initOfflineQueueSync() {
+  window.addEventListener("online", () => {
+    syncOfflineQueue();
+  });
+  if (navigator.onLine) {
+    setTimeout(() => syncOfflineQueue(), 1800);
+  }
+}
+
+async function syncOfflineQueue() {
+  if (isSyncingOfflineQueue || !navigator.onLine || !isAppsScriptConfigured()) return;
+  const queue = getOfflineQueue();
+  if (!queue.length) return;
+
+  isSyncingOfflineQueue = true;
+  const remaining = [];
+  let sentCount = 0;
+
+  for (let i = 0; i < queue.length; i++) {
+    const item = queue[i];
+    try {
+      const res = await fetch(APPS_SCRIPT_URL, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(item)
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const data = await res.json();
+      if (data.status === "error") throw new Error(data.message || "Erro");
+      sentCount += 1;
+    } catch (_) {
+      remaining.push(item);
+    }
+  }
+
+  saveOfflineQueue(remaining);
+  isSyncingOfflineQueue = false;
+
+  if (sentCount > 0) {
+    showToast(`${sentCount} registro(s) offline sincronizado(s) com sucesso!`, false, 3000);
+    loadRiskPoints({ silentIfUnconfigured: true, forceRefresh: true });
   }
 }

@@ -42,7 +42,112 @@
       '<polyline points="12 9.8 12 12.2 13.9 13.3" fill="none" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
 
     neutral:
-      '<circle cx="12" cy="12.2" r="3.4" fill="#ffffff"/>'
+      '<circle cx="12" cy="12.2" r="3.4" fill="#ffffff"/>',
+
+    checkCircle:
+      '<circle cx="12" cy="12" r="4.6" fill="none" stroke="#ffffff" stroke-width="1.7"/>' +
+      '<polyline points="9.6 12.1 11.3 13.8 14.6 10.3" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
+
+    forward:
+      '<path d="M8.2 12h7.6M13 8.8l3.2 3.2-3.2 3.2" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>'
+  };
+
+  // ============================================================================
+  // TEMAS COMPARTILHADOS: STATUS DO CICLO (SOMENTE LEITURA NO APP) + MANCHA DE OCORRÊNCIA
+  // ============================================================================
+  const LIFECYCLE_STATUS_META = {
+    registrado: { id: "ciclo_registrado", key: "Registrado", label: "Registrado", color: "#64748b", bg: "#f1f5f9", text: "#334155" },
+    confirmado: { id: "ciclo_confirmado", key: "Confirmado", label: "Confirmado", color: "#2563eb", bg: "#dbeafe", text: "#1e40af" },
+    encaminhado: { id: "ciclo_encaminhado", key: "Encaminhado", label: "Encaminhado", color: "#d97706", bg: "#fef3c7", text: "#92400e" },
+    resolvido: { id: "ciclo_resolvido", key: "Resolvido", label: "Resolvido", color: "#16a34a", bg: "#dcfce7", text: "#166534" }
+  };
+
+  function getLifecycleStatusMeta(rawStatus) {
+    const t = normalizeText(rawStatus || "");
+    if (t.includes("resolv")) return LIFECYCLE_STATUS_META.resolvido;
+    if (t.includes("encaminh") || t.includes("andamento")) return LIFECYCLE_STATUS_META.encaminhado;
+    if (t.includes("confirm") || t.includes("analis")) return LIFECYCLE_STATUS_META.confirmado;
+    return LIFECYCLE_STATUS_META.registrado;
+  }
+
+  const SHARED_THEMES = {
+    status_ciclo: {
+      id: "status_ciclo",
+      label: "Status do Ciclo",
+      rules: [
+        {
+          id: "ciclo_resolvido",
+          color: "#16a34a",
+          iconPath: ICONS.checkCircle,
+          label: "Resolvido",
+          shortLabel: "Resolvido",
+          match: function (p) {
+            return getLifecycleStatusMeta(p.status_ciclo).id === "ciclo_resolvido";
+          }
+        },
+        {
+          id: "ciclo_encaminhado",
+          color: "#d97706",
+          iconPath: ICONS.forward,
+          label: "Encaminhado",
+          shortLabel: "Encaminhado",
+          match: function (p) {
+            return getLifecycleStatusMeta(p.status_ciclo).id === "ciclo_encaminhado";
+          }
+        },
+        {
+          id: "ciclo_confirmado",
+          color: "#2563eb",
+          iconPath: ICONS.checkCircle,
+          label: "Confirmado",
+          shortLabel: "Confirmado",
+          match: function (p) {
+            return getLifecycleStatusMeta(p.status_ciclo).id === "ciclo_confirmado";
+          }
+        },
+        {
+          id: "ciclo_registrado",
+          color: "#64748b",
+          iconPath: ICONS.neutral,
+          label: "Registrado",
+          shortLabel: "Registrado",
+          match: function () {
+            return true;
+          }
+        }
+      ]
+    },
+    mancha_ocorrencia: {
+      id: "mancha_ocorrencia",
+      label: "Mancha de Ocorrência",
+      mode: "heatmap",
+      rules: [
+        {
+          id: "mancha_alta",
+          color: "#dc2626",
+          iconPath: ICONS.neutral,
+          label: "Alta concentração",
+          shortLabel: "Mancha de Ocorrência",
+          match: function () { return false; }
+        },
+        {
+          id: "mancha_moderada",
+          color: "#f59e0b",
+          iconPath: ICONS.neutral,
+          label: "Concentração moderada",
+          shortLabel: "Mancha de Ocorrência",
+          match: function () { return false; }
+        },
+        {
+          id: "mancha_baixa",
+          color: "#22c55e",
+          iconPath: ICONS.neutral,
+          label: "Baixa concentração",
+          shortLabel: "Mancha de Ocorrência",
+          match: function () { return true; }
+        }
+      ]
+    }
   };
 
   function normalizeText(value) {
@@ -464,12 +569,15 @@
 
   function getThemesForCommunity(communityId) {
     const cfg = getCommunityConfig(communityId);
-    return Object.keys(cfg.themes).map(function (key) {
+    const list = Object.keys(cfg.themes).map(function (key) {
       return {
         id: cfg.themes[key].id,
         label: cfg.themes[key].label
       };
     });
+    list.push({ id: SHARED_THEMES.status_ciclo.id, label: SHARED_THEMES.status_ciclo.label });
+    list.push({ id: SHARED_THEMES.mancha_ocorrencia.id, label: SHARED_THEMES.mancha_ocorrencia.label });
+    return list;
   }
 
   function getDefaultThemeId(communityId) {
@@ -477,6 +585,9 @@
   }
 
   function getThemeDefinition(communityId, themeId) {
+    if (themeId && SHARED_THEMES[themeId]) {
+      return SHARED_THEMES[themeId];
+    }
     const cfg = getCommunityConfig(communityId);
     return cfg.themes[themeId] || cfg.themes[cfg.defaultTheme];
   }
@@ -543,6 +654,9 @@
   return {
     ICONS: ICONS,
     COMMUNITY_THEMES: COMMUNITY_THEMES,
+    SHARED_THEMES: SHARED_THEMES,
+    LIFECYCLE_STATUS_META: LIFECYCLE_STATUS_META,
+    getLifecycleStatusMeta: getLifecycleStatusMeta,
     getThemesForCommunity: getThemesForCommunity,
     getDefaultThemeId: getDefaultThemeId,
     getThemeDefinition: getThemeDefinition,

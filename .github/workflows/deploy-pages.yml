@@ -27,6 +27,13 @@ jobs:
       - name: Checkout do repositório
         uses: actions/checkout@v4
 
+      - name: Bloquear publicação acidental de planilhas brutas em www/
+        run: |
+          if find www -type f \( -iname "*.xlsx" -o -iname "*.xls" -o -iname "*.csv" \) | grep -q .; then
+            echo "ERRO: planilhas brutas detectadas dentro de www/. Remova antes de publicar."
+            exit 1
+          fi
+
       - name: Configurar GitHub Pages
         uses: actions/configure-pages@v5
 

@@ -3,6 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' data: blob: https://server.arcgisonline.com https://*.tile.openstreetmap.org https://drive.google.com https://lh3.googleusercontent.com; connect-src 'self' https://api.open-meteo.com https://script.google.com https://script.googleusercontent.com https://nominatim.openstreetmap.org; frame-src https://hexacloud.com.br; object-src 'none'; base-uri 'self'; form-action 'self';"
+  />
   <meta name="theme-color" content="#e67e22" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -138,6 +143,18 @@
 
         <!-- Pilha inferior esquerda: Botão Resumo (estilo vidro) + Card de Legenda retrátil -->
         <div id="bottomleft-stack" class="map-bottomleft-stack">
+          <button
+            id="btn-open-weather"
+            class="weather-trigger-btn"
+            type="button"
+            title="Clima e previsão de chuva (3 dias)"
+            aria-label="Abrir clima e previsão de chuva da comunidade"
+          >
+            <span id="weather-status-dot" class="weather-status-dot weather-dot-stable" aria-hidden="true"></span>
+            <span id="weather-btn-icon" class="weather-btn-icon" aria-hidden="true">⛅</span>
+            <span id="weather-btn-temp" class="weather-btn-temp">--°</span>
+          </button>
+
           <button
             id="btn-open-summary"
             class="summary-trigger-btn"
@@ -292,6 +309,61 @@
       </div>
     </div>
 
+    <!-- Modal de Clima e Previsão Pluviométrica (3 dias — Open-Meteo) -->
+    <div id="weather-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="weather-modal-title">
+      <div class="modal-sheet summary-sheet weather-sheet">
+        <div class="modal-header">
+          <div>
+            <h2 id="weather-modal-title">Clima e Chuva</h2>
+            <p id="weather-modal-subtitle" class="location-pill">Previsão pluviométrica (3 dias) • Open-Meteo</p>
+          </div>
+          <button id="btn-close-weather" type="button" class="close-btn" aria-label="Fechar previsão do tempo">&times;</button>
+        </div>
+
+        <div class="modal-body summary-body">
+          <div id="weather-situation-card" class="weather-situation-card weather-level-stable">
+            <div class="weather-situation-top">
+              <span id="weather-situation-icon" class="weather-situation-icon" aria-hidden="true">⛅</span>
+              <div>
+                <div class="weather-situation-kicker">Situação atual</div>
+                <strong id="weather-situation-label" class="weather-situation-label">Carregando dados...</strong>
+              </div>
+            </div>
+            <p id="weather-situation-desc" class="weather-situation-desc">
+              Consultando temperatura e previsão de chuva para a comunidade.
+            </p>
+          </div>
+
+          <div class="summary-section">
+            <h3 class="summary-section-title">Agora na Comunidade</h3>
+            <div id="weather-current-kpis" class="summary-kpi-grid">
+              <div class="summary-kpi-card">
+                <span class="summary-kpi-value">--°C</span>
+                <span class="summary-kpi-label">Temperatura</span>
+              </div>
+              <div class="summary-kpi-card">
+                <span class="summary-kpi-value">--%</span>
+                <span class="summary-kpi-label">Umidade</span>
+              </div>
+              <div class="summary-kpi-card">
+                <span class="summary-kpi-value">-- mm</span>
+                <span class="summary-kpi-label">Chuva agora</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="summary-section">
+            <h3 class="summary-section-title">Previsão de Chuva — Próximos 3 Dias</h3>
+            <div id="weather-forecast-list" class="weather-forecast-list"></div>
+          </div>
+
+          <p class="weather-source-note">
+            Fonte: Open-Meteo (dados meteorológicos abertos). Acompanhamento informativo para planejamento comunitário.
+          </p>
+        </div>
+      </div>
+    </div>
+
     <!-- Modal de Resumo da Comunidade -->
     <div id="summary-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="summary-modal-title">
       <div class="modal-sheet summary-sheet">
@@ -359,8 +431,8 @@
           class="hexaclima-iframe"
           title="Painel HexaClima GEOTEC"
           loading="lazy"
-          allow="geolocation"
-          referrerpolicy="no-referrer-when-downgrade"
+          sandbox="allow-scripts allow-same-origin"
+          referrerpolicy="no-referrer"
         ></iframe>
       </div>
     </div>
@@ -436,6 +508,7 @@
               id="input-descricao"
               name="descricao"
               rows="4"
+              maxlength="1000"
               placeholder="Descreva o risco observado, ponto de referência, gravidade ou impactos..."
               required
             ></textarea>
