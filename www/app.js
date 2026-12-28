@@ -824,7 +824,7 @@ function enterPinMode() {
 
   document.getElementById("btn-start-pin-mode")?.classList.add("hidden");
   document.getElementById("bottomleft-stack")?.classList.add("hidden");
-  document.getElementById("btn-locate-me").style.bottom = "116px";
+  document.getElementById("btn-locate-me").style.bottom = "calc(184px + env(safe-area-inset-bottom, 0px))";
   document.getElementById("pin-mode-bar")?.classList.remove("hidden");
 
   placeOrMoveDraftPin(map.getCenter());
