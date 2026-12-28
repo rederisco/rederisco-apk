@@ -60,7 +60,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    name: Publicar APK na Release v4.0.0
+    name: Publicar APK na Release v5.0.0
     needs: build-apk
     runs-on: ubuntu-latest
     permissions:
@@ -72,16 +72,26 @@ jobs:
           name: rederisco.apk
           path: release-dist
 
-      - name: Publicar/Atualizar rederisco.apk na Release v4.0.0
+      - name: Publicar/Atualizar rederisco.apk na Release v5.0.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v4.0.0 -R "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v4.0.0 release-dist/rederisco.apk -R "${{ github.repository }}" --clobber
+          if gh release view v5.0.0 -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v5.0.0 release-dist/rederisco.apk -R "${{ github.repository }}" --clobber
           else
-            gh release create v4.0.0 release-dist/rederisco.apk \
+            gh release create v5.0.0 release-dist/rederisco.apk \
               -R "${{ github.repository }}" \
               --latest \
-              --title "RedeRisco v4.0.0 (APK Android)" \
-              --notes "RedeRisco v4.0.0 — Novo Menu Principal em tela cheia a partir do ícone da barra superior (com botão Voltar laranja arredondado, atalhos completos e interface de clima ao vivo das 3 comunidades), sincronização em tempo real com Google Sheets e melhorias de segurança. Versão web/PWA: https://rederisco.github.io/rederisco-apk/"
+              --title "RedeRisco v5.0.0 (APK Android — Área do Pesquisador)" \
+              --notes "## RedeRisco v5.0.0 — Área do Pesquisador (Geoprocessamento + Polígonos + Exportação)
+
+Nova área restrita de geoprocessamento integrada ao Menu Principal em tela cheia.
+
+### Novidades em relação à v4.0.0
+- **Área do Pesquisador (acesso restrito):** localizada no final do Menu Principal, aceita o \`ADMIN_TOKEN\` existente e também múltiplas senhas nominais com validade na aba \`Pesquisadores\` da planilha (saudação personalizada \`Olá, Nome!\` e registro de todas as ações no \`AuditLog\` visível no Dashboard Privado).
+- **Sobreposição de Camadas Espaciais:** suporte direto a **Shapefile (\`.zip\`)**, **KML**, **KMZ** e **GeoJSON** com controle individual de cor, opacidade, visibilidade e zoom.
+- **Criação Interativa de Polígonos:** desenho direto no mapa com cálculo geodésico automático de área (\`m²\`/\`ha\`/\`km²\`) e perímetro (\`m\`/\`km\`).
+- **Exportação Cartográfica Completa:** geração de mapas em **JPEG**, **PNG (HD)** e **PDF** (com moldura, título, norte e legenda), além de exportação dos dados vetoriais combinados em **GeoJSON** e **KML** para QGIS e Google Earth.
+
+**Versão web / PWA:** https://rederisco.github.io/rederisco-apk/"
           fi

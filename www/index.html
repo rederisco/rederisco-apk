@@ -6,7 +6,7 @@
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' data: blob: https://server.arcgisonline.com https://*.tile.openstreetmap.org https://drive.google.com https://lh3.googleusercontent.com; connect-src 'self' https://api.open-meteo.com https://script.google.com https://script.googleusercontent.com https://nominatim.openstreetmap.org; frame-src https://hexacloud.com.br; object-src 'none'; base-uri 'self'; form-action 'self';"
+    content="default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' data: blob: https://server.arcgisonline.com https://*.tile.openstreetmap.org https://drive.google.com https://lh3.googleusercontent.com; connect-src 'self' https://api.open-meteo.com https://script.google.com https://script.googleusercontent.com https://nominatim.openstreetmap.org https://server.arcgisonline.com; frame-src https://hexacloud.com.br; object-src 'none'; base-uri 'self'; form-action 'self';"
   />
   <meta name="theme-color" content="#e67e22" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -430,6 +430,166 @@
             <div class="hub-weather-loading">Carregando previsão das 3 comunidades...</div>
           </div>
         </section>
+
+        <!-- Seção 4: Acesso Restrito — Área do Pesquisador (Geoprocessamento) -->
+        <section class="hub-section">
+          <h3 class="hub-section-title">Geoprocessamento &amp; Pesquisa</h3>
+          <button id="btn-open-researcher-entry" type="button" class="hub-researcher-card">
+            <span class="hub-tile-icon hub-icon-dark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                <polyline points="2 17 12 22 22 17"></polyline>
+                <polyline points="2 12 12 17 22 12"></polyline>
+              </svg>
+            </span>
+            <span class="hub-researcher-info">
+              <strong>Área do Pesquisador</strong>
+              <small>Sobreposição de Shapefile (.zip), KML/KMZ, GeoJSON, desenho de polígonos e exportação</small>
+            </span>
+            <span class="hub-lock-pill">Restrito</span>
+          </button>
+        </section>
+      </div>
+    </div>
+
+    <!-- Modal de Autenticação da Área do Pesquisador (aceita ADMIN_TOKEN ou token nominal) -->
+    <div id="researcher-auth-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="researcher-auth-title">
+      <div class="modal-sheet researcher-auth-sheet">
+        <div class="modal-header">
+          <div>
+            <h2 id="researcher-auth-title">Área do Pesquisador</h2>
+            <p class="location-pill">Acesso exclusivo com código de pesquisador ou ADMIN_TOKEN</p>
+          </div>
+          <button id="btn-close-researcher-auth" type="button" class="close-btn" aria-label="Fechar acesso">&times;</button>
+        </div>
+        <form id="researcher-auth-form" class="modal-body" novalidate>
+          <div class="form-group">
+            <label for="input-researcher-token">Código de Acesso</label>
+            <input
+              id="input-researcher-token"
+              type="password"
+              class="researcher-text-input"
+              placeholder="Digite seu código ou ADMIN_TOKEN"
+              autocomplete="current-password"
+              required
+            />
+          </div>
+          <div id="researcher-auth-error" class="form-status error hidden" role="alert"></div>
+          <div class="modal-footer">
+            <button id="btn-cancel-researcher-auth" type="button" class="btn btn-secondary">Cancelar</button>
+            <button id="btn-submit-researcher-auth" type="submit" class="btn btn-accent">Entrar</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Tela Dedicada em Tela Cheia: Área do Pesquisador (Geoprocessamento GIS) -->
+    <div id="researcher-overlay" class="researcher-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="researcher-title">
+      <header class="researcher-topbar">
+        <div class="researcher-brand">
+          <img src="logo-rederisco.png" alt="RedeRisco" class="researcher-logo" />
+          <div>
+            <div class="researcher-greeting-row">
+              <h2 id="researcher-title">Área do Pesquisador</h2>
+              <span id="researcher-greeting-pill" class="researcher-greeting-pill">Olá, Pesquisador!</span>
+            </div>
+            <p id="researcher-role-sub" class="researcher-sub">Geoprocessamento • Shapefile, KML, GeoJSON e Polígonos</p>
+          </div>
+        </div>
+        <div class="researcher-top-actions">
+          <button id="btn-researcher-logout" type="button" class="res-ghost-btn" title="Sair da sessão do pesquisador">Sair</button>
+          <button id="btn-close-researcher" type="button" class="hub-back-btn" aria-label="Voltar ao mapa principal">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 18 9 12 15 6"></polyline>
+            </svg>
+            <span>Voltar</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="researcher-body">
+        <!-- Mapa GIS -->
+        <div class="researcher-map-stage">
+          <div class="res-map-floating-bar">
+            <button id="btn-res-basemap" type="button" class="res-chip active">Satélite</button>
+            <button id="btn-res-toggle-points" type="button" class="res-chip active">Pontos RedeRisco</button>
+            <button id="btn-res-draw-poly" type="button" class="res-chip res-chip-accent">+ Desenhar Polígono</button>
+            <button id="btn-res-toggle-drawer" type="button" class="res-chip res-mobile-only">Camadas &amp; Exportar</button>
+          </div>
+
+          <!-- Barra ativa durante o desenho de polígono -->
+          <div id="res-draw-bar" class="res-draw-bar hidden">
+            <div class="res-draw-info">
+              <strong>Desenhando Polígono:</strong>
+              <span id="res-draw-stats">Toque no mapa para adicionar vértices (mín. 3)</span>
+            </div>
+            <div class="res-draw-controls">
+              <input id="input-poly-name" type="text" class="res-mini-input" placeholder="Nome da área (ex.: Polígono 1)" maxlength="60" />
+              <input id="input-poly-color" type="color" class="res-color-pick" value="#e67e22" title="Cor do polígono" />
+              <button id="btn-res-poly-undo" type="button" class="res-mini-btn">Desfazer</button>
+              <button id="btn-res-poly-finish" type="button" class="res-mini-btn res-mini-primary">Concluir</button>
+              <button id="btn-res-poly-cancel" type="button" class="res-mini-btn">Cancelar</button>
+            </div>
+          </div>
+
+          <div id="researcher-map" class="researcher-map"></div>
+        </div>
+
+        <!-- Painel Lateral de Camadas, Importação e Exportação -->
+        <aside id="researcher-sidebar" class="researcher-sidebar">
+          <div class="res-panel-block">
+            <h3>1. Sobrepor Camadas Espaciais</h3>
+            <p class="res-hint">Carregue <strong>Shapefile (.zip)</strong>, <strong>KML</strong>, <strong>KMZ</strong> ou <strong>GeoJSON</strong> diretamente no mapa.</p>
+            <label for="input-res-file" class="res-upload-btn">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="17 8 12 3 7 8"></polyline>
+                <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+              <span>Importar Shapefile (.zip) / KML / GeoJSON</span>
+            </label>
+            <input id="input-res-file" type="file" accept=".zip,.kml,.kmz,.geojson,.json" multiple hidden />
+          </div>
+
+          <div class="res-panel-block">
+            <div class="res-block-header">
+              <h3>2. Camadas Ativas (<span id="res-layer-count">0</span>)</h3>
+              <select id="res-focus-community" class="res-mini-select" aria-label="Centralizar em comunidade">
+                <option value="">Ir para comunidade...</option>
+                <option value="jardim-uchoa">Jardim Uchôa - Recife</option>
+                <option value="nova-descoberta">Nova Descoberta - Recife</option>
+                <option value="dois-carneiros">Dois Carneiros - Jaboatão</option>
+              </select>
+            </div>
+            <ul id="res-layers-list" class="res-layers-list">
+              <li class="res-empty-item">Nenhuma camada sobreposta ou polígono criado ainda.</li>
+            </ul>
+          </div>
+
+          <div class="res-panel-block">
+            <h3>3. Exportar Mapa e Dados</h3>
+            <input
+              id="input-export-title"
+              type="text"
+              class="res-full-input"
+              value="Mapa Temático — RedeRisco (GEOTEC / UFPE)"
+              placeholder="Título do mapa na exportação"
+              maxlength="90"
+            />
+            <div class="res-export-grid">
+              <button id="btn-res-exp-jpg" type="button" class="res-exp-btn res-exp-accent">JPEG</button>
+              <button id="btn-res-exp-png" type="button" class="res-exp-btn">PNG (HD)</button>
+              <button id="btn-res-exp-pdf" type="button" class="res-exp-btn">PDF</button>
+              <button id="btn-res-exp-geojson" type="button" class="res-exp-btn">GeoJSON</button>
+              <button id="btn-res-exp-kml" type="button" class="res-exp-btn">KML</button>
+            </div>
+          </div>
+
+          <div class="res-panel-block">
+            <h3>Registro da Sessão</h3>
+            <ul id="res-activity-log" class="res-log-list"></ul>
+          </div>
+        </aside>
       </div>
     </div>
 
@@ -747,8 +907,11 @@
     integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
     crossorigin=""
   ></script>
+  <script src="https://unpkg.com/jszip@3.10.1/dist/jszip.min.js" crossorigin=""></script>
+  <script src="https://unpkg.com/shpjs@4.0.4/dist/shp.min.js" crossorigin=""></script>
   <script src="formatRules.js"></script>
   <script src="geoValidator.js"></script>
   <script src="app.js"></script>
+  <script src="researcher.js"></script>
 </body>
 </html>

@@ -13,7 +13,16 @@
 const SHEET_NAME = "Ocorrencias";
 const CONFIRMATIONS_SHEET_NAME = "Confirmacoes";
 const AUDIT_LOG_SHEET_NAME = "AuditLog";
+const RESEARCHERS_SHEET_NAME = "Pesquisadores";
 const BACKUP_FOLDER_NAME = "RedeRisco_Backups";
+
+const RESEARCHERS_HEADERS = [
+  "Token",
+  "Nome",
+  "Cargo",
+  "Ativo",
+  "Validade"
+];
 const MAX_BACKUPS_TO_KEEP = 30;
 const DRIVE_FOLDER_ID = "COLE_AQUI_O_ID_DA_PASTA_DO_GOOGLE_DRIVE";
 const DEFAULT_FOLDER_NAME = "RedeRisco_Fotos";
@@ -276,6 +285,37 @@ function doPost(e) {
     const deviceId = /^USR-[A-Z0-9]{6,16}$/.test(deviceIdRaw) ? deviceIdRaw : "";
     const deviceTypeRaw = String(data.device_type || "").trim();
     const deviceType = ["Android", "iOS", "Desktop"].indexOf(deviceTypeRaw) >= 0 ? deviceTypeRaw : "Desconhecido";
+
+    // Ações da Área do Pesquisador (aceita ADMIN_TOKEN ou tokens nominais da aba Pesquisadores)
+    if (data.action === "researcher_auth" || data.action === "researcher_log") {
+      const profile = verifyResearcherOrAdminToken_(data.token || data.admin_token);
+      if (data.action === "researcher_auth") {
+        appendAuditLog_(
+          "ACESSO_PESQUISADOR",
+          profile.nome,
+          profile.cargo,
+          "Área do Pesquisador",
+          "Login realizado com sucesso"
+        );
+        return jsonResponse_({
+          status: "ok",
+          authenticated: true,
+          nome: profile.nome,
+          cargo: profile.cargo,
+          is_admin: profile.is_admin
+        });
+      }
+      if (data.action === "researcher_log") {
+        appendAuditLog_(
+          "PESQUISADOR_" + sanitizeSheetCell_(data.evento || "ACAO", 30).toUpperCase(),
+          profile.nome,
+          sanitizeSheetCell_(data.camada || "", 80),
+          sanitizeSheetCell_(data.detalhe || "", 120),
+          profile.cargo
+        );
+        return jsonResponse_({ status: "ok", logged: true });
+      }
+    }
 
     // Ações Administrativas Restritas (exigem ADMIN_TOKEN em Script Properties)
     if (
@@ -1266,6 +1306,85 @@ function runAutomatedBackup_(originLabel) {
   };
 }
 
+// ============================================================================
+// PERFIS NOMINAIS DE PESQUISADORES (ABA "Pesquisadores" + ADMIN_TOKEN)
+// Colunas da aba Pesquisadores: Token | Nome | Cargo | Ativo (SIM/NAO) | Validade (AAAA-MM-DD)
+// ============================================================================
+function getOrCreateResearchersSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return null;
+  let sheet = ss.getSheetByName(RESEARCHERS_SHEET_NAME);
+  if (!sheet) {
+    sheet = ss.insertSheet(RESEARCHERS_SHEET_NAME);
+    sheet.appendRow(RESEARCHERS_HEADERS);
+    sheet.getRange(1, 1, 1, RESEARCHERS_HEADERS.length).setFontWeight("bold");
+  }
+  return sheet;
+}
+
+function verifyResearcherOrAdminToken_(rawToken) {
+  const provided = String(rawToken || "").trim();
+  if (!provided) {
+    throw new Error("VALIDATION: Informe seu código de acesso.");
+  }
+
+  const cache = CacheService.getScriptCache();
+  const failKey = "researcher_auth_failures";
+  const fails = Number(cache.get(failKey) || 0);
+  if (fails >= MAX_ADMIN_AUTH_FAILURES) {
+    throw new Error("VALIDATION: Acesso temporariamente bloqueado por excesso de tentativas. Aguarde 15 minutos.");
+  }
+
+  // 1. Aceita o ADMIN_TOKEN configurado nas Propriedades do Script
+  const adminToken = getConfigProperty_("ADMIN_TOKEN", "");
+  if (adminToken && safeEqual_(provided, adminToken)) {
+    cache.remove(failKey);
+    const adminName = getConfigProperty_("ADMIN_NAME", "Coordenação");
+    return { nome: adminName, cargo: "Coordenação GEOTEC", is_admin: true };
+  }
+
+  // 2. Procura na aba Pesquisadores (múltiplas senhas nominais com validade opcional)
+  const sheet = getOrCreateResearchersSheet_();
+  if (sheet && sheet.getLastRow() > 1) {
+    const values = sheet.getDataRange().getValues();
+    const headers = values[0];
+    const idxToken = headers.indexOf("Token");
+    const idxNome = headers.indexOf("Nome");
+    const idxCargo = headers.indexOf("Cargo");
+    const idxAtivo = headers.indexOf("Ativo");
+    const idxValidade = headers.indexOf("Validade");
+
+    const nowMs = Date.now();
+    for (let i = 1; i < values.length; i++) {
+      const rowToken = idxToken >= 0 ? String(values[i][idxToken] || "").trim() : "";
+      if (!rowToken || !safeEqual_(provided, rowToken)) continue;
+
+      const ativoStr = idxAtivo >= 0 ? String(values[i][idxAtivo] || "SIM").trim().toUpperCase() : "SIM";
+      if (ativoStr === "NAO" || ativoStr === "NÃO" || ativoStr === "FALSE" || ativoStr === "0") {
+        throw new Error("VALIDATION: Este código de pesquisador está desativado.");
+      }
+
+      const rawVal = idxValidade >= 0 ? values[i][idxValidade] : "";
+      if (rawVal) {
+        const expDate = rawVal instanceof Date ? rawVal : new Date(String(rawVal) + "T23:59:59");
+        if (!isNaN(expDate.getTime()) && nowMs > expDate.getTime()) {
+          throw new Error("VALIDATION: A validade deste código de pesquisador expirou.");
+        }
+      }
+
+      cache.remove(failKey);
+      return {
+        nome: idxNome >= 0 && values[i][idxNome] ? String(values[i][idxNome]).trim() : "Pesquisador",
+        cargo: idxCargo >= 0 && values[i][idxCargo] ? String(values[i][idxCargo]).trim() : "Pesquisador GEOTEC",
+        is_admin: false
+      };
+    }
+  }
+
+  cache.put(failKey, String(fails + 1), ADMIN_LOCKOUT_SECONDS);
+  throw new Error("VALIDATION: Código de acesso inválido.");
+}
+
 function handleAdminUpdateCoords_(data) {
   const pontoId = String(data.ponto_id || "").trim();
   const lat = Number(data.latitude);
@@ -1522,4 +1641,83 @@ function runAutomatedBackup_(originLabel) {
     },
     pruned_old_backups: pruned
   };
+}
+
+// ============================================================================
+// PERFIS NOMINAIS DE PESQUISADORES (ABA "Pesquisadores" + ADMIN_TOKEN)
+// Colunas da aba Pesquisadores: Token | Nome | Cargo | Ativo (SIM/NAO) | Validade (AAAA-MM-DD)
+// ============================================================================
+function getOrCreateResearchersSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return null;
+  let sheet = ss.getSheetByName(RESEARCHERS_SHEET_NAME);
+  if (!sheet) {
+    sheet = ss.insertSheet(RESEARCHERS_SHEET_NAME);
+    sheet.appendRow(RESEARCHERS_HEADERS);
+    sheet.getRange(1, 1, 1, RESEARCHERS_HEADERS.length).setFontWeight("bold");
+  }
+  return sheet;
+}
+
+function verifyResearcherOrAdminToken_(rawToken) {
+  const provided = String(rawToken || "").trim();
+  if (!provided) {
+    throw new Error("VALIDATION: Informe seu código de acesso.");
+  }
+
+  const cache = CacheService.getScriptCache();
+  const failKey = "researcher_auth_failures";
+  const fails = Number(cache.get(failKey) || 0);
+  if (fails >= MAX_ADMIN_AUTH_FAILURES) {
+    throw new Error("VALIDATION: Acesso temporariamente bloqueado por excesso de tentativas. Aguarde 15 minutos.");
+  }
+
+  // 1. Aceita o ADMIN_TOKEN configurado nas Propriedades do Script
+  const adminToken = getConfigProperty_("ADMIN_TOKEN", "");
+  if (adminToken && safeEqual_(provided, adminToken)) {
+    cache.remove(failKey);
+    const adminName = getConfigProperty_("ADMIN_NAME", "Coordenação");
+    return { nome: adminName, cargo: "Coordenação GEOTEC", is_admin: true };
+  }
+
+  // 2. Procura na aba Pesquisadores (múltiplas senhas nominais com validade opcional)
+  const sheet = getOrCreateResearchersSheet_();
+  if (sheet && sheet.getLastRow() > 1) {
+    const values = sheet.getDataRange().getValues();
+    const headers = values[0];
+    const idxToken = headers.indexOf("Token");
+    const idxNome = headers.indexOf("Nome");
+    const idxCargo = headers.indexOf("Cargo");
+    const idxAtivo = headers.indexOf("Ativo");
+    const idxValidade = headers.indexOf("Validade");
+
+    const nowMs = Date.now();
+    for (let i = 1; i < values.length; i++) {
+      const rowToken = idxToken >= 0 ? String(values[i][idxToken] || "").trim() : "";
+      if (!rowToken || !safeEqual_(provided, rowToken)) continue;
+
+      const ativoStr = idxAtivo >= 0 ? String(values[i][idxAtivo] || "SIM").trim().toUpperCase() : "SIM";
+      if (ativoStr === "NAO" || ativoStr === "NÃO" || ativoStr === "FALSE" || ativoStr === "0") {
+        throw new Error("VALIDATION: Este código de pesquisador está desativado.");
+      }
+
+      const rawVal = idxValidade >= 0 ? values[i][idxValidade] : "";
+      if (rawVal) {
+        const expDate = rawVal instanceof Date ? rawVal : new Date(String(rawVal) + "T23:59:59");
+        if (!isNaN(expDate.getTime()) && nowMs > expDate.getTime()) {
+          throw new Error("VALIDATION: A validade deste código de pesquisador expirou.");
+        }
+      }
+
+      cache.remove(failKey);
+      return {
+        nome: idxNome >= 0 && values[i][idxNome] ? String(values[i][idxNome]).trim() : "Pesquisador",
+        cargo: idxCargo >= 0 && values[i][idxCargo] ? String(values[i][idxCargo]).trim() : "Pesquisador GEOTEC",
+        is_admin: false
+      };
+    }
+  }
+
+  cache.put(failKey, String(fails + 1), ADMIN_LOCKOUT_SECONDS);
+  throw new Error("VALIDATION: Código de acesso inválido.");
 }
