@@ -59,14 +59,15 @@ jobs:
           path: android/app/build/outputs/apk/debug/rederisco.apk
           if-no-files-found: error
 
-      - name: Publicar/Atualizar rederisco.apk na Release v1.0.0
+      - name: Publicar/Atualizar rederisco.apk na Release v2.0.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release upload v1.0.0 android/app/build/outputs/apk/debug/rederisco.apk --clobber
+          if gh release view v2.0.0 >/dev/null 2>&1; then
+            gh release upload v2.0.0 android/app/build/outputs/apk/debug/rederisco.apk --clobber
           else
-            gh release create v1.0.0 android/app/build/outputs/apk/debug/rederisco.apk \
-              --title "RedeRisco v1.0.0 (APK Android)" \
-              --notes "APK Android do RedeRisco (GEOTEC / PPGEO / UFPE). Versão web: https://rederisco.github.io/rederisco-apk/"
+            gh release create v2.0.0 android/app/build/outputs/apk/debug/rederisco.apk \
+              --latest \
+              --title "RedeRisco v2.0.0 (APK Android)" \
+              --notes "APK Android do RedeRisco v2.0.0 (GEOTEC / PPGEO / UFPE). Versão web: https://rederisco.github.io/rederisco-apk/"
           fi
