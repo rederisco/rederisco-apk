@@ -14,8 +14,10 @@ const COMMUNITIES = {
     tabIndex: 0,
     name: "Jardim Uchôa - Recife",
     shortTitle: "Jardim Uchôa",
+    city: "Recife",
+    regionExtra: " • Areias",
     subtitle: "Recife • Areias",
-    center: [-8.099, -34.937],
+    center: [-8.0993, -34.9373],
     zoom: 15,
     datasetUrl: "data/jardim-uchoa.json",
     kmlUrl: "data/jardim-uchoa.kml",
@@ -30,8 +32,10 @@ const COMMUNITIES = {
     tabIndex: 1,
     name: "Nova Descoberta - Recife",
     shortTitle: "Nova Descoberta",
+    city: "Recife",
+    regionExtra: " • RPA 03",
     subtitle: "Recife • RPA 03",
-    center: [-8.000, -34.925],
+    center: [-8.0055, -34.9285],
     zoom: 15,
     datasetUrl: "data/nova-descoberta.json",
     kmlUrl: "data/nova-descoberta.kml",
@@ -46,8 +50,10 @@ const COMMUNITIES = {
     tabIndex: 2,
     name: "Dois Carneiros - Jaboatão",
     shortTitle: "Dois Carneiros",
+    city: "Jaboatão",
+    regionExtra: "",
     subtitle: "Jaboatão",
-    center: [-8.114, -34.958],
+    center: [-8.1178, -34.9675],
     zoom: 14,
     datasetUrl: "data/dois-carneiros.json",
     kmlUrl: "data/dois-carneiros.kml",
@@ -77,6 +83,11 @@ let toastTimer = null;
 let activityBannerDismissed = false;
 let boundaryLoadToken = 0;
 let hexaclimaLoaded = false;
+
+// Cache em memória para trocas instantâneas e fluidas (60 FPS) entre comunidades
+const kmlGeoJsonCache = {};
+const localDatasetCache = {};
+let pendingRenderAfterMove = null;
 
 // Estado do Modo Posicionar Pino
 let isPinModeActive = false;
@@ -150,16 +161,18 @@ function initWelcomeModal() {
 function updateHeaderForCommunity(comm, animate = true) {
   const infoGroup = document.getElementById("header-community-info");
   const titleEl = document.getElementById("header-title");
-  const regionEl = document.getElementById("header-region");
+  const cityEl = document.getElementById("header-city");
+  const regionExtraEl = document.getElementById("header-region-extra");
   const statusEl = document.getElementById("header-status-text");
 
   if (titleEl) titleEl.textContent = comm.shortTitle;
-  if (regionEl) regionEl.textContent = comm.subtitle;
+  if (cityEl) cityEl.textContent = comm.city || comm.subtitle;
+  if (regionExtraEl) regionExtraEl.textContent = comm.regionExtra || "";
   if (statusEl) statusEl.textContent = "Ativo";
 
   if (animate && infoGroup) {
     infoGroup.classList.remove("swap-anim");
-    void infoGroup.offsetWidth; // força reflow para reiniciar animação
+    void infoGroup.offsetWidth;
     infoGroup.classList.add("swap-anim");
   }
 }
@@ -182,9 +195,11 @@ function showSobreView() {
   document.getElementById("tab-sobre")?.classList.add("active");
 
   const titleEl = document.getElementById("header-title");
-  const regionEl = document.getElementById("header-region");
+  const cityEl = document.getElementById("header-city");
+  const regionExtraEl = document.getElementById("header-region-extra");
   if (titleEl) titleEl.textContent = "Sobre o RedeRisco";
-  if (regionEl) regionEl.textContent = "GEOTEC • PPGEO • UFPE";
+  if (cityEl) cityEl.textContent = "GEOTEC";
+  if (regionExtraEl) regionExtraEl.textContent = " • PPGEO • UFPE";
 
   document.getElementById("btn-open-hexaclima")?.classList.add("hidden");
   document.getElementById("btn-refresh-points")?.classList.add("hidden");
@@ -248,7 +263,7 @@ function initNavigation() {
   backCardBtn?.addEventListener("click", () => showMapView(activeCommunityId));
 }
 
-function activateCommunity(communityId, { silentToast = true, animateCamera = true } = {}) {
+async function activateCommunity(communityId, { silentToast = true, animateCamera = true } = {}) {
   const comm = COMMUNITIES[communityId] || COMMUNITIES["jardim-uchoa"];
   activeCommunityId = comm.id;
   activeThemeId = window.FormatRules.getDefaultThemeId(activeCommunityId);
@@ -268,16 +283,62 @@ function activateCommunity(communityId, { silentToast = true, animateCamera = tr
   renderLegendAndFilterPills();
   updateFilterBadge();
 
-  if (map) {
-    if (animateCamera) {
-      map.flyTo(comm.center, comm.zoom, { duration: 0.8, easeLinearity: 0.25 });
-    } else {
-      map.setView(comm.center, comm.zoom);
-    }
+  // Limpa marcadores antigos antes de mover a câmera para evitar repintura pesada durante o voo
+  if (pointsLayerGroup) {
+    pointsLayerGroup.clearLayers();
+  }
+  if (pendingRenderAfterMove) {
+    clearTimeout(pendingRenderAfterMove);
+    pendingRenderAfterMove = null;
   }
 
-  loadCommunityBoundary(comm, animateCamera);
-  loadRiskPoints({ silentIfUnconfigured: silentToast });
+  // Carrega KML e pontos em paralelo (com cache em memória) e faz UMA ÚNICA transição suave de câmera
+  const [boundaryBounds] = await Promise.all([
+    loadCommunityBoundary(comm),
+    loadRiskPoints({ silentIfUnconfigured: silentToast, deferRender: animateCamera })
+  ]);
+
+  if (comm.id !== activeCommunityId) return;
+
+  if (map) {
+    map.stop();
+    if (animateCamera) {
+      let rendered = false;
+      const finishRender = () => {
+        if (rendered || comm.id !== activeCommunityId) return;
+        rendered = true;
+        if (pendingRenderAfterMove) {
+          clearTimeout(pendingRenderAfterMove);
+          pendingRenderAfterMove = null;
+        }
+        requestAnimationFrame(() => renderRiskPoints());
+      };
+
+      map.once("moveend", finishRender);
+      pendingRenderAfterMove = setTimeout(finishRender, 780);
+
+      if (boundaryBounds && boundaryBounds.isValid()) {
+        map.flyToBounds(boundaryBounds, {
+          padding: [44, 44],
+          maxZoom: 16,
+          duration: 0.62,
+          easeLinearity: 0.35
+        });
+      } else {
+        map.flyTo(comm.center, comm.zoom, {
+          duration: 0.62,
+          easeLinearity: 0.35
+        });
+      }
+    } else {
+      if (boundaryBounds && boundaryBounds.isValid()) {
+        map.fitBounds(boundaryBounds, { padding: [44, 44], maxZoom: 16 });
+      } else {
+        map.setView(comm.center, comm.zoom);
+      }
+      renderRiskPoints();
+    }
+  }
 }
 
 // ============================================================================
@@ -602,6 +663,9 @@ function initMap() {
     "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
     {
       maxZoom: 19,
+      updateWhenZooming: false,
+      updateWhenIdle: true,
+      keepBuffer: 4,
       attribution: "Tiles &copy; Esri"
     }
   );
@@ -610,14 +674,20 @@ function initMap() {
     "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}",
     {
       maxZoom: 19,
-      opacity: 0.85
+      opacity: 0.85,
+      updateWhenZooming: false,
+      updateWhenIdle: true,
+      keepBuffer: 4
     }
   );
 
   const esriLabels = L.tileLayer(
     "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
     {
-      maxZoom: 19
+      maxZoom: 19,
+      updateWhenZooming: false,
+      updateWhenIdle: true,
+      keepBuffer: 4
     }
   );
 
@@ -625,6 +695,9 @@ function initMap() {
 
   osmLayer = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
+    updateWhenZooming: false,
+    updateWhenIdle: true,
+    keepBuffer: 4,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
   });
 
@@ -672,7 +745,7 @@ function initMapControls() {
     refreshBtn.classList.remove("spin-once");
     void refreshBtn.offsetWidth;
     refreshBtn.classList.add("spin-once");
-    loadRiskPoints({ silentIfUnconfigured: false });
+    loadRiskPoints({ silentIfUnconfigured: false, forceRefresh: true });
   });
 
   const layersBtn = document.getElementById("btn-toggle-layers-panel");
@@ -859,23 +932,26 @@ function exitPinMode() {
 // ============================================================================
 // CARREGAMENTO DOS PONTOS POR COMUNIDADE
 // ============================================================================
-async function loadRiskPoints({ silentIfUnconfigured = false } = {}) {
+async function loadRiskPoints({ silentIfUnconfigured = false, deferRender = false, forceRefresh = false } = {}) {
   const refreshBtn = document.getElementById("btn-refresh-points");
   const comm = getActiveCommunity();
+  const isLocalMode = !isAppsScriptConfigured();
+
+  // Usa cache em memória para trocas instantâneas entre comunidades
+  if (isLocalMode && !forceRefresh && localDatasetCache[comm.id]) {
+    allPoints = localDatasetCache[comm.id];
+    if (!deferRender) renderRiskPoints();
+    checkHighActivityAlert(allPoints);
+    return;
+  }
+
   refreshBtn.classList.add("spinning");
 
   try {
-    let url = APPS_SCRIPT_URL;
-    let isLocalMode = false;
-
-    if (!isAppsScriptConfigured()) {
-      url = comm.datasetUrl;
-      isLocalMode = true;
-    }
-
+    const url = isLocalMode ? comm.datasetUrl : APPS_SCRIPT_URL;
     const response = await fetch(url, {
       method: "GET",
-      cache: "no-store"
+      cache: forceRefresh ? "no-store" : "default"
     });
 
     if (!response.ok) {
@@ -884,8 +960,15 @@ async function loadRiskPoints({ silentIfUnconfigured = false } = {}) {
 
     const payload = await response.json();
     const list = Array.isArray(payload) ? payload : payload.data || payload.points || [];
+
+    if (isLocalMode) {
+      localDatasetCache[comm.id] = list;
+    }
+
+    if (comm.id !== activeCommunityId) return;
+
     allPoints = list;
-    renderRiskPoints();
+    if (!deferRender) renderRiskPoints();
     checkHighActivityAlert(allPoints);
 
     if (isLocalMode) {
@@ -1049,8 +1132,8 @@ function buildPointPopup(point, rule, lat, lng) {
 // ============================================================================
 // CONTORNO KML POR COMUNIDADE (CARREGADO AUTOMATICAMENTE NO MAPA)
 // ============================================================================
-async function loadCommunityBoundary(comm, animateCamera = true) {
-  if (!map) return;
+async function loadCommunityBoundary(comm) {
+  if (!map) return null;
   const token = ++boundaryLoadToken;
 
   if (boundaryLayer && map.hasLayer(boundaryLayer)) {
@@ -1058,20 +1141,27 @@ async function loadCommunityBoundary(comm, animateCamera = true) {
     boundaryLayer = null;
   }
 
-  if (!comm || !comm.kmlUrl) return;
+  if (!comm || !comm.kmlUrl) return null;
 
   try {
-    const response = await fetch(comm.kmlUrl, { cache: "no-store" });
-    if (!response.ok) return;
+    let geojson = kmlGeoJsonCache[comm.id];
 
-    const kmlText = await response.text();
-    if (token !== boundaryLoadToken) return;
+    if (!geojson) {
+      const response = await fetch(comm.kmlUrl);
+      if (!response.ok) return null;
 
-    const xml = new DOMParser().parseFromString(kmlText, "text/xml");
-    if (xml.querySelector("parsererror")) return;
+      const kmlText = await response.text();
+      if (token !== boundaryLoadToken) return null;
 
-    const geojson = kmlToGeoJSON(xml);
-    if (!geojson || !geojson.features || geojson.features.length === 0) return;
+      const xml = new DOMParser().parseFromString(kmlText, "text/xml");
+      if (xml.querySelector("parsererror")) return null;
+
+      geojson = kmlToGeoJSON(xml);
+      if (!geojson || !geojson.features || geojson.features.length === 0) return null;
+      kmlGeoJsonCache[comm.id] = geojson;
+    }
+
+    if (token !== boundaryLoadToken) return null;
 
     boundaryLayer = L.geoJSON(geojson, {
       interactive: false,
@@ -1083,20 +1173,10 @@ async function loadCommunityBoundary(comm, animateCamera = true) {
       })
     }).addTo(map);
 
-    try {
-      const bounds = boundaryLayer.getBounds();
-      if (bounds && bounds.isValid()) {
-        if (animateCamera) {
-          map.flyToBounds(bounds, { padding: [46, 46], maxZoom: 16, duration: 0.8 });
-        } else {
-          map.fitBounds(bounds, { padding: [46, 46], maxZoom: 16 });
-        }
-      }
-    } catch (_) {
-      // Mantém centro padrão da comunidade
-    }
+    const bounds = boundaryLayer.getBounds();
+    return bounds && bounds.isValid() ? bounds : null;
   } catch (_) {
-    // Falha silenciosa se KML opcional não existir
+    return null;
   }
 }
 

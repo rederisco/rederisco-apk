@@ -50,19 +50,20 @@ body {
   left: 12px;
   right: 12px;
   z-index: 1000;
-  min-height: 56px;
-  padding: 8px 10px 8px 12px;
+  min-height: 54px;
+  padding: 7px 10px 7px 11px;
   background: var(--glass-bg);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--glass-border);
   border-radius: 18px;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.13);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  animation: headerSlideDown 0.52s var(--ease-fluid) both;
+  will-change: transform;
+  animation: headerSlideDown 0.48s var(--ease-fluid) both;
 }
 
 @keyframes headerSlideDown {
@@ -85,12 +86,14 @@ body {
 }
 
 .brand-logo {
-  height: 32px;
+  height: 36px;
   width: auto;
-  max-width: 38px;
+  max-width: 40px;
   object-fit: contain;
   display: block;
   flex-shrink: 0;
+  background: transparent;
+  filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.14));
 }
 
 .header-text-group {
@@ -278,39 +281,60 @@ body {
   transform: scale(0.95);
 }
 
-/* Layout responsivo mobile: 2 linhas compactas no card flutuante para evitar sobreposição/cortes */
+/* Layout responsivo mobile: título + cidade + Ativo na mesma linha e botões abaixo (card mais compacto) */
 @media (max-width: 540px) {
   .glass-header {
+    top: calc(8px + env(safe-area-inset-top, 0px));
     left: 10px;
     right: 10px;
-    padding: 8px 10px;
+    min-height: 0;
+    padding: 6px 9px;
     border-radius: 16px;
     flex-direction: column;
     align-items: stretch;
-    gap: 7px;
+    gap: 5px;
   }
 
   .header-brand {
     width: 100%;
-    gap: 9px;
+    gap: 8px;
+    align-items: center;
   }
 
   .brand-logo {
-    height: 28px;
-    max-width: 34px;
+    height: 34px;
+    max-width: 36px;
+  }
+
+  .header-text-group {
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
   }
 
   .glass-header h1 {
-    font-size: 0.94rem;
+    font-size: 0.9rem;
+    flex-shrink: 0;
   }
 
   .header-subtitle {
-    font-size: 0.71rem;
+    margin-top: 0;
+    font-size: 0.69rem;
+    gap: 4px;
+    min-width: 0;
+    flex-shrink: 1;
+  }
+
+  .region-extra {
+    display: none;
   }
 
   .header-actions {
     width: 100%;
-    padding-top: 6px;
+    padding-top: 5px;
     border-top: 1px solid rgba(15, 23, 42, 0.08);
     display: flex;
     align-items: center;
@@ -320,20 +344,20 @@ body {
 
   .header-btn-hexaclima {
     flex: 1;
-    padding: 6px 10px;
-    font-size: 0.76rem;
-    min-height: 30px;
+    padding: 5px 10px;
+    font-size: 0.75rem;
+    min-height: 28px;
   }
 
   .header-btn-glass {
-    padding: 6px 12px;
-    font-size: 0.76rem;
-    min-height: 30px;
+    padding: 5px 11px;
+    font-size: 0.75rem;
+    min-height: 28px;
   }
 
   .header-icon-btn {
-    width: 32px;
-    height: 30px;
+    width: 30px;
+    height: 28px;
     border-radius: 9px;
   }
 }
@@ -1800,16 +1824,17 @@ textarea:focus {
   height: var(--nav-height);
   padding: 0 4px;
   background: var(--glass-bg);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--glass-border);
   border-radius: 20px;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.15);
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   z-index: 900;
   overflow: hidden;
-  animation: navSlideUp 0.52s var(--ease-fluid) both;
+  will-change: transform;
+  animation: navSlideUp 0.48s var(--ease-fluid) both;
 }
 
 @keyframes navSlideUp {
@@ -1898,17 +1923,17 @@ textarea:focus {
 @media (max-width: 540px) {
   .map-type-toggle,
   .map-ctrl-topright {
-    top: calc(116px + env(safe-area-inset-top, 0px));
+    top: calc(102px + env(safe-area-inset-top, 0px));
   }
 
   .floating-menu,
   .activity-banner,
   .map-toast {
-    top: calc(164px + env(safe-area-inset-top, 0px));
+    top: calc(150px + env(safe-area-inset-top, 0px));
   }
 
   .sobre-scroll {
-    padding-top: calc(122px + env(safe-area-inset-top, 0px));
+    padding-top: calc(108px + env(safe-area-inset-top, 0px));
   }
 }
 
