@@ -17,11 +17,14 @@ const RESEARCHERS_SHEET_NAME = "Pesquisadores";
 const BACKUP_FOLDER_NAME = "RedeRisco_Backups";
 
 const RESEARCHERS_HEADERS = [
-  "Token",
+  "Login",
+  "Senha_Hash",
+  "Salt",
   "Nome",
   "Cargo",
   "Ativo",
-  "Validade"
+  "Validade",
+  "Criado_Em"
 ];
 const MAX_BACKUPS_TO_KEEP = 30;
 const DRIVE_FOLDER_ID = "COLE_AQUI_O_ID_DA_PASTA_DO_GOOGLE_DRIVE";
@@ -286,22 +289,30 @@ function doPost(e) {
     const deviceTypeRaw = String(data.device_type || "").trim();
     const deviceType = ["Android", "iOS", "Desktop"].indexOf(deviceTypeRaw) >= 0 ? deviceTypeRaw : "Desconhecido";
 
-    // Ações da Área do Pesquisador (aceita ADMIN_TOKEN ou tokens nominais da aba Pesquisadores)
+    // Cadastro de novo pesquisador (EXIGE ADMIN_TOKEN para impedir cadastros não autorizados)
+    if (data.action === "researcher_register") {
+      verifyAdminTokenOrThrow_(data.admin_token);
+      lock.waitLock(10000);
+      return handleResearcherRegister_(data);
+    }
+
+    // Ações da Área do Pesquisador (aceita ADMIN_TOKEN ou login+senha da aba Pesquisadores)
     if (data.action === "researcher_auth" || data.action === "researcher_log") {
-      const profile = verifyResearcherOrAdminToken_(data.token || data.admin_token);
+      const profile = verifyResearcherOrAdminToken_(data.token || data.admin_token, data.login || "");
       if (data.action === "researcher_auth") {
         appendAuditLog_(
           "ACESSO_PESQUISADOR",
           profile.nome,
           profile.cargo,
           "Área do Pesquisador",
-          "Login realizado com sucesso"
+          profile.login ? "Login: " + profile.login : "Acesso via ADMIN_TOKEN"
         );
         return jsonResponse_({
           status: "ok",
           authenticated: true,
           nome: profile.nome,
           cargo: profile.cargo,
+          login: profile.login || "",
           is_admin: profile.is_admin
         });
       }
@@ -325,7 +336,8 @@ function doPost(e) {
       data.action === "admin_update_coords" ||
       data.action === "admin_bulk_import" ||
       data.action === "admin_run_backup" ||
-      data.action === "admin_setup_backup_trigger"
+      data.action === "admin_setup_backup_trigger" ||
+      data.action === "admin_manage_researcher"
     ) {
       verifyAdminTokenOrThrow_(data.admin_token);
       if (data.action === "admin_auth") {
@@ -349,6 +361,9 @@ function doPost(e) {
       }
       if (data.action === "admin_setup_backup_trigger") {
         return jsonResponse_(setupDailyBackupTrigger_());
+      }
+      if (data.action === "admin_manage_researcher") {
+        return handleAdminManageResearcher_(data);
       }
     }
 
@@ -1037,13 +1052,15 @@ function handleAdminList_() {
   } catch (_) {}
 
   const lastBackupInfo = getLastBackupMetadata_();
+  const researchersList = listResearchersSafe_();
 
   return jsonResponse_({
     status: "ok",
     data: points,
     confirmacoes: confirmCounts,
     audit_log: auditRows,
-    backup_info: lastBackupInfo
+    backup_info: lastBackupInfo,
+    pesquisadores: researchersList
   });
 }
 
@@ -1307,9 +1324,19 @@ function runAutomatedBackup_(originLabel) {
 }
 
 // ============================================================================
-// PERFIS NOMINAIS DE PESQUISADORES (ABA "Pesquisadores" + ADMIN_TOKEN)
-// Colunas da aba Pesquisadores: Token | Nome | Cargo | Ativo (SIM/NAO) | Validade (AAAA-MM-DD)
+// PERFIS NOMINAIS, INSCRIÇÃO COM HASH SHA-256 E GESTÃO DE PESQUISADORES
+// Aba "Pesquisadores": Login | Senha_Hash | Salt | Nome | Cargo | Ativo | Validade | Criado_Em
 // ============================================================================
+function sha256Hex_(input) {
+  const bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(input || ""), Utilities.Charset.UTF_8);
+  return bytes
+    .map(function (b) {
+      const v = b < 0 ? b + 256 : b;
+      return (v < 16 ? "0" : "") + v.toString(16);
+    })
+    .join("");
+}
+
 function getOrCreateResearchersSheet_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) return null;
@@ -1322,10 +1349,160 @@ function getOrCreateResearchersSheet_() {
   return sheet;
 }
 
-function verifyResearcherOrAdminToken_(rawToken) {
-  const provided = String(rawToken || "").trim();
+function listResearchersSafe_() {
+  const out = [];
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = ss && ss.getSheetByName(RESEARCHERS_SHEET_NAME);
+    if (!sheet || sheet.getLastRow() <= 1) return out;
+    const values = sheet.getDataRange().getValues();
+    const headers = values[0];
+    const idxLogin = headers.indexOf("Login");
+    const idxNome = headers.indexOf("Nome");
+    const idxCargo = headers.indexOf("Cargo");
+    const idxAtivo = headers.indexOf("Ativo");
+    const idxVal = headers.indexOf("Validade");
+    const idxCriado = headers.indexOf("Criado_Em");
+
+    for (let i = 1; i < values.length; i++) {
+      const login = idxLogin >= 0 ? String(values[i][idxLogin] || "").trim() : "";
+      if (!login) continue;
+      out.push({
+        login: login,
+        nome: idxNome >= 0 ? String(values[i][idxNome] || "").trim() : "",
+        cargo: idxCargo >= 0 ? String(values[i][idxCargo] || "").trim() : "",
+        ativo: idxAtivo >= 0 ? String(values[i][idxAtivo] || "PENDENTE").trim() : "PENDENTE",
+        validade: idxVal >= 0 && values[i][idxVal] ? String(values[i][idxVal]).slice(0, 10) : "",
+        criado_em: idxCriado >= 0 ? String(values[i][idxCriado] || "") : ""
+      });
+    }
+  } catch (err) {
+    Logger.log("Erro listResearchersSafe_: " + String(err));
+  }
+  return out;
+}
+
+function handleResearcherRegister_(data) {
+  const login = String(data.login || "").trim().toLowerCase();
+  const senha = String(data.senha || "");
+  const nome = sanitizeSheetCell_(data.nome || "", 80);
+  const cargo = sanitizeSheetCell_(data.cargo || "Pesquisador GEOTEC", 80);
+  const validade = sanitizeSheetCell_(data.validade || "", 20);
+
+  if (!/^[a-z0-9._-]{3,30}$/.test(login)) {
+    throw new Error("VALIDATION: O login deve ter de 3 a 30 caracteres (letras, números, ponto, traço ou _).");
+  }
+  if (senha.length < 6 || senha.length > 100) {
+    throw new Error("VALIDATION: A senha deve ter pelo menos 6 caracteres.");
+  }
+  if (nome.length < 2) {
+    throw new Error("VALIDATION: Informe o nome completo do pesquisador.");
+  }
+
+  const sheet = getOrCreateResearchersSheet_();
+  const values = sheet.getDataRange().getValues();
+  const idxLogin = values[0].indexOf("Login");
+  for (let i = 1; i < values.length; i++) {
+    const existing = idxLogin >= 0 ? String(values[i][idxLogin] || "").trim().toLowerCase() : "";
+    if (existing === login) {
+      throw new Error("VALIDATION: Este login já está cadastrado. Escolha outro login.");
+    }
+  }
+
+  const salt = Utilities.getUuid().replace(/-/g, "").slice(0, 16);
+  const hash = sha256Hex_(salt + ":" + senha);
+  const nowIso = new Date().toISOString();
+
+  // Como foi validado com ADMIN_TOKEN, o cadastro já entra ATIVO ("SIM")
+  sheet.appendRow([
+    sanitizeSheetCell_(login, 30),
+    hash,
+    salt,
+    nome,
+    cargo,
+    "SIM",
+    validade,
+    nowIso
+  ]);
+
+  appendAuditLog_("PESQUISADOR_CADASTRADO", nome, login, "SIM", cargo + (validade ? " • Validade: " + validade : ""));
+
+  return jsonResponse_({
+    status: "ok",
+    registered: true,
+    login: login,
+    nome: nome,
+    cargo: cargo,
+    message: "Pesquisador cadastrado e ativado com sucesso! Já pode entrar com login e senha."
+  });
+}
+
+function handleAdminManageResearcher_(data) {
+  const sub = String(data.subaction || "").trim();
+  const login = String(data.login || "").trim().toLowerCase();
+  const sheet = getOrCreateResearchersSheet_();
+
+  if (sub === "create") {
+    const senha = String(data.senha || "");
+    const nome = sanitizeSheetCell_(data.nome || "", 80);
+    const cargo = sanitizeSheetCell_(data.cargo || "Pesquisador GEOTEC", 80);
+    const validade = sanitizeSheetCell_(data.validade || "", 20);
+    if (!/^[a-z0-9._-]{3,30}$/.test(login) || senha.length < 6 || nome.length < 2) {
+      throw new Error("VALIDATION: Preencha login (3+ chars), nome e senha (6+ chars).");
+    }
+    const vals = sheet.getDataRange().getValues();
+    const idxLogin = vals[0].indexOf("Login");
+    for (let i = 1; i < vals.length; i++) {
+      if (String(vals[i][idxLogin] || "").trim().toLowerCase() === login) {
+        throw new Error("VALIDATION: Login já existe.");
+      }
+    }
+    const salt = Utilities.getUuid().replace(/-/g, "").slice(0, 16);
+    const hash = sha256Hex_(salt + ":" + senha);
+    sheet.appendRow([login, hash, salt, nome, cargo, "SIM", validade, new Date().toISOString()]);
+    appendAuditLog_("PESQUISADOR_CRIADO", nome, login, "SIM", validade || "Sem validade");
+    return jsonResponse_({ status: "ok", pesquisadores: listResearchersSafe_() });
+  }
+
+  if (!login) throw new Error("VALIDATION: Informe o login do pesquisador.");
+
+  const values = sheet.getDataRange().getValues();
+  const headers = values[0];
+  const idxLogin = headers.indexOf("Login");
+  const idxAtivo = headers.indexOf("Ativo");
+  const idxVal = headers.indexOf("Validade");
+  const idxNome = headers.indexOf("Nome");
+
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][idxLogin] || "").trim().toLowerCase() === login) {
+      const nome = idxNome >= 0 ? String(values[i][idxNome] || login) : login;
+      const prev = idxAtivo >= 0 ? String(values[i][idxAtivo] || "") : "";
+
+      if (sub === "approve") {
+        sheet.getRange(i + 1, idxAtivo + 1).setValue("SIM");
+        appendAuditLog_("PESQUISADOR_APROVADO", nome, prev, "SIM", "Login: " + login);
+      } else if (sub === "disable") {
+        sheet.getRange(i + 1, idxAtivo + 1).setValue("NAO");
+        appendAuditLog_("PESQUISADOR_DESATIVADO", nome, prev, "NAO", "Login: " + login);
+      } else if (sub === "validity") {
+        const novaVal = sanitizeSheetCell_(data.validade || "", 20);
+        sheet.getRange(i + 1, idxVal + 1).setValue(novaVal);
+        appendAuditLog_("PESQUISADOR_VALIDADE", nome, String(values[i][idxVal] || ""), novaVal || "Sem limite", "Login: " + login);
+      } else {
+        throw new Error("VALIDATION: Subação inválida.");
+      }
+      return jsonResponse_({ status: "ok", pesquisadores: listResearchersSafe_() });
+    }
+  }
+
+  throw new Error("VALIDATION: Pesquisador não encontrado.");
+}
+
+function verifyResearcherOrAdminToken_(rawSecret, rawLogin) {
+  const provided = String(rawSecret || "").trim();
+  const providedLogin = String(rawLogin || "").trim().toLowerCase();
   if (!provided) {
-    throw new Error("VALIDATION: Informe seu código de acesso.");
+    throw new Error("VALIDATION: Informe sua senha ou ADMIN_TOKEN.");
   }
 
   const cache = CacheService.getScriptCache();
@@ -1340,15 +1517,17 @@ function verifyResearcherOrAdminToken_(rawToken) {
   if (adminToken && safeEqual_(provided, adminToken)) {
     cache.remove(failKey);
     const adminName = getConfigProperty_("ADMIN_NAME", "Coordenação");
-    return { nome: adminName, cargo: "Coordenação GEOTEC", is_admin: true };
+    return { nome: adminName, cargo: "Coordenação GEOTEC", login: "admin", is_admin: true };
   }
 
-  // 2. Procura na aba Pesquisadores (múltiplas senhas nominais com validade opcional)
+  // 2. Valida na aba Pesquisadores (Login + Senha SHA-256 com Salt, Ativo = SIM e Validade)
   const sheet = getOrCreateResearchersSheet_();
   if (sheet && sheet.getLastRow() > 1) {
     const values = sheet.getDataRange().getValues();
     const headers = values[0];
-    const idxToken = headers.indexOf("Token");
+    const idxLogin = headers.indexOf("Login");
+    const idxHash = headers.indexOf("Senha_Hash");
+    const idxSalt = headers.indexOf("Salt");
     const idxNome = headers.indexOf("Nome");
     const idxCargo = headers.indexOf("Cargo");
     const idxAtivo = headers.indexOf("Ativo");
@@ -1356,33 +1535,47 @@ function verifyResearcherOrAdminToken_(rawToken) {
 
     const nowMs = Date.now();
     for (let i = 1; i < values.length; i++) {
-      const rowToken = idxToken >= 0 ? String(values[i][idxToken] || "").trim() : "";
-      if (!rowToken || !safeEqual_(provided, rowToken)) continue;
+      const rowLogin = idxLogin >= 0 ? String(values[i][idxLogin] || "").trim().toLowerCase() : "";
+      if (!rowLogin) continue;
+      if (providedLogin && rowLogin !== providedLogin) continue;
 
-      const ativoStr = idxAtivo >= 0 ? String(values[i][idxAtivo] || "SIM").trim().toUpperCase() : "SIM";
-      if (ativoStr === "NAO" || ativoStr === "NÃO" || ativoStr === "FALSE" || ativoStr === "0") {
-        throw new Error("VALIDATION: Este código de pesquisador está desativado.");
+      const rowHash = idxHash >= 0 ? String(values[i][idxHash] || "").trim() : "";
+      const rowSalt = idxSalt >= 0 ? String(values[i][idxSalt] || "").trim() : "";
+      const computed = sha256Hex_(rowSalt + ":" + provided);
+
+      if (!rowHash || !safeEqual_(computed, rowHash)) {
+        if (providedLogin) break;
+        continue;
+      }
+
+      const ativoStr = idxAtivo >= 0 ? String(values[i][idxAtivo] || "PENDENTE").trim().toUpperCase() : "PENDENTE";
+      if (ativoStr === "PENDENTE") {
+        throw new Error("VALIDATION: Sua inscrição ainda aguarda aprovação da coordenação no Dashboard Privado.");
+      }
+      if (ativoStr !== "SIM" && ativoStr !== "TRUE" && ativoStr !== "1") {
+        throw new Error("VALIDATION: Este acesso de pesquisador está desativado.");
       }
 
       const rawVal = idxValidade >= 0 ? values[i][idxValidade] : "";
       if (rawVal) {
-        const expDate = rawVal instanceof Date ? rawVal : new Date(String(rawVal) + "T23:59:59");
+        const expDate = rawVal instanceof Date ? rawVal : new Date(String(rawVal).slice(0, 10) + "T23:59:59");
         if (!isNaN(expDate.getTime()) && nowMs > expDate.getTime()) {
-          throw new Error("VALIDATION: A validade deste código de pesquisador expirou.");
+          throw new Error("VALIDATION: A validade deste acesso de pesquisador expirou.");
         }
       }
 
       cache.remove(failKey);
       return {
-        nome: idxNome >= 0 && values[i][idxNome] ? String(values[i][idxNome]).trim() : "Pesquisador",
+        nome: idxNome >= 0 && values[i][idxNome] ? String(values[i][idxNome]).trim() : rowLogin,
         cargo: idxCargo >= 0 && values[i][idxCargo] ? String(values[i][idxCargo]).trim() : "Pesquisador GEOTEC",
+        login: rowLogin,
         is_admin: false
       };
     }
   }
 
   cache.put(failKey, String(fails + 1), ADMIN_LOCKOUT_SECONDS);
-  throw new Error("VALIDATION: Código de acesso inválido.");
+  throw new Error("VALIDATION: Login ou senha inválidos.");
 }
 
 function handleAdminUpdateCoords_(data) {
@@ -1644,9 +1837,19 @@ function runAutomatedBackup_(originLabel) {
 }
 
 // ============================================================================
-// PERFIS NOMINAIS DE PESQUISADORES (ABA "Pesquisadores" + ADMIN_TOKEN)
-// Colunas da aba Pesquisadores: Token | Nome | Cargo | Ativo (SIM/NAO) | Validade (AAAA-MM-DD)
+// PERFIS NOMINAIS, INSCRIÇÃO COM HASH SHA-256 E GESTÃO DE PESQUISADORES
+// Aba "Pesquisadores": Login | Senha_Hash | Salt | Nome | Cargo | Ativo | Validade | Criado_Em
 // ============================================================================
+function sha256Hex_(input) {
+  const bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(input || ""), Utilities.Charset.UTF_8);
+  return bytes
+    .map(function (b) {
+      const v = b < 0 ? b + 256 : b;
+      return (v < 16 ? "0" : "") + v.toString(16);
+    })
+    .join("");
+}
+
 function getOrCreateResearchersSheet_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) return null;
@@ -1659,10 +1862,160 @@ function getOrCreateResearchersSheet_() {
   return sheet;
 }
 
-function verifyResearcherOrAdminToken_(rawToken) {
-  const provided = String(rawToken || "").trim();
+function listResearchersSafe_() {
+  const out = [];
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = ss && ss.getSheetByName(RESEARCHERS_SHEET_NAME);
+    if (!sheet || sheet.getLastRow() <= 1) return out;
+    const values = sheet.getDataRange().getValues();
+    const headers = values[0];
+    const idxLogin = headers.indexOf("Login");
+    const idxNome = headers.indexOf("Nome");
+    const idxCargo = headers.indexOf("Cargo");
+    const idxAtivo = headers.indexOf("Ativo");
+    const idxVal = headers.indexOf("Validade");
+    const idxCriado = headers.indexOf("Criado_Em");
+
+    for (let i = 1; i < values.length; i++) {
+      const login = idxLogin >= 0 ? String(values[i][idxLogin] || "").trim() : "";
+      if (!login) continue;
+      out.push({
+        login: login,
+        nome: idxNome >= 0 ? String(values[i][idxNome] || "").trim() : "",
+        cargo: idxCargo >= 0 ? String(values[i][idxCargo] || "").trim() : "",
+        ativo: idxAtivo >= 0 ? String(values[i][idxAtivo] || "PENDENTE").trim() : "PENDENTE",
+        validade: idxVal >= 0 && values[i][idxVal] ? String(values[i][idxVal]).slice(0, 10) : "",
+        criado_em: idxCriado >= 0 ? String(values[i][idxCriado] || "") : ""
+      });
+    }
+  } catch (err) {
+    Logger.log("Erro listResearchersSafe_: " + String(err));
+  }
+  return out;
+}
+
+function handleResearcherRegister_(data) {
+  const login = String(data.login || "").trim().toLowerCase();
+  const senha = String(data.senha || "");
+  const nome = sanitizeSheetCell_(data.nome || "", 80);
+  const cargo = sanitizeSheetCell_(data.cargo || "Pesquisador GEOTEC", 80);
+  const validade = sanitizeSheetCell_(data.validade || "", 20);
+
+  if (!/^[a-z0-9._-]{3,30}$/.test(login)) {
+    throw new Error("VALIDATION: O login deve ter de 3 a 30 caracteres (letras, números, ponto, traço ou _).");
+  }
+  if (senha.length < 6 || senha.length > 100) {
+    throw new Error("VALIDATION: A senha deve ter pelo menos 6 caracteres.");
+  }
+  if (nome.length < 2) {
+    throw new Error("VALIDATION: Informe o nome completo do pesquisador.");
+  }
+
+  const sheet = getOrCreateResearchersSheet_();
+  const values = sheet.getDataRange().getValues();
+  const idxLogin = values[0].indexOf("Login");
+  for (let i = 1; i < values.length; i++) {
+    const existing = idxLogin >= 0 ? String(values[i][idxLogin] || "").trim().toLowerCase() : "";
+    if (existing === login) {
+      throw new Error("VALIDATION: Este login já está cadastrado. Escolha outro login.");
+    }
+  }
+
+  const salt = Utilities.getUuid().replace(/-/g, "").slice(0, 16);
+  const hash = sha256Hex_(salt + ":" + senha);
+  const nowIso = new Date().toISOString();
+
+  // Como foi validado com ADMIN_TOKEN, o cadastro já entra ATIVO ("SIM")
+  sheet.appendRow([
+    sanitizeSheetCell_(login, 30),
+    hash,
+    salt,
+    nome,
+    cargo,
+    "SIM",
+    validade,
+    nowIso
+  ]);
+
+  appendAuditLog_("PESQUISADOR_CADASTRADO", nome, login, "SIM", cargo + (validade ? " • Validade: " + validade : ""));
+
+  return jsonResponse_({
+    status: "ok",
+    registered: true,
+    login: login,
+    nome: nome,
+    cargo: cargo,
+    message: "Pesquisador cadastrado e ativado com sucesso! Já pode entrar com login e senha."
+  });
+}
+
+function handleAdminManageResearcher_(data) {
+  const sub = String(data.subaction || "").trim();
+  const login = String(data.login || "").trim().toLowerCase();
+  const sheet = getOrCreateResearchersSheet_();
+
+  if (sub === "create") {
+    const senha = String(data.senha || "");
+    const nome = sanitizeSheetCell_(data.nome || "", 80);
+    const cargo = sanitizeSheetCell_(data.cargo || "Pesquisador GEOTEC", 80);
+    const validade = sanitizeSheetCell_(data.validade || "", 20);
+    if (!/^[a-z0-9._-]{3,30}$/.test(login) || senha.length < 6 || nome.length < 2) {
+      throw new Error("VALIDATION: Preencha login (3+ chars), nome e senha (6+ chars).");
+    }
+    const vals = sheet.getDataRange().getValues();
+    const idxLogin = vals[0].indexOf("Login");
+    for (let i = 1; i < vals.length; i++) {
+      if (String(vals[i][idxLogin] || "").trim().toLowerCase() === login) {
+        throw new Error("VALIDATION: Login já existe.");
+      }
+    }
+    const salt = Utilities.getUuid().replace(/-/g, "").slice(0, 16);
+    const hash = sha256Hex_(salt + ":" + senha);
+    sheet.appendRow([login, hash, salt, nome, cargo, "SIM", validade, new Date().toISOString()]);
+    appendAuditLog_("PESQUISADOR_CRIADO", nome, login, "SIM", validade || "Sem validade");
+    return jsonResponse_({ status: "ok", pesquisadores: listResearchersSafe_() });
+  }
+
+  if (!login) throw new Error("VALIDATION: Informe o login do pesquisador.");
+
+  const values = sheet.getDataRange().getValues();
+  const headers = values[0];
+  const idxLogin = headers.indexOf("Login");
+  const idxAtivo = headers.indexOf("Ativo");
+  const idxVal = headers.indexOf("Validade");
+  const idxNome = headers.indexOf("Nome");
+
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][idxLogin] || "").trim().toLowerCase() === login) {
+      const nome = idxNome >= 0 ? String(values[i][idxNome] || login) : login;
+      const prev = idxAtivo >= 0 ? String(values[i][idxAtivo] || "") : "";
+
+      if (sub === "approve") {
+        sheet.getRange(i + 1, idxAtivo + 1).setValue("SIM");
+        appendAuditLog_("PESQUISADOR_APROVADO", nome, prev, "SIM", "Login: " + login);
+      } else if (sub === "disable") {
+        sheet.getRange(i + 1, idxAtivo + 1).setValue("NAO");
+        appendAuditLog_("PESQUISADOR_DESATIVADO", nome, prev, "NAO", "Login: " + login);
+      } else if (sub === "validity") {
+        const novaVal = sanitizeSheetCell_(data.validade || "", 20);
+        sheet.getRange(i + 1, idxVal + 1).setValue(novaVal);
+        appendAuditLog_("PESQUISADOR_VALIDADE", nome, String(values[i][idxVal] || ""), novaVal || "Sem limite", "Login: " + login);
+      } else {
+        throw new Error("VALIDATION: Subação inválida.");
+      }
+      return jsonResponse_({ status: "ok", pesquisadores: listResearchersSafe_() });
+    }
+  }
+
+  throw new Error("VALIDATION: Pesquisador não encontrado.");
+}
+
+function verifyResearcherOrAdminToken_(rawSecret, rawLogin) {
+  const provided = String(rawSecret || "").trim();
+  const providedLogin = String(rawLogin || "").trim().toLowerCase();
   if (!provided) {
-    throw new Error("VALIDATION: Informe seu código de acesso.");
+    throw new Error("VALIDATION: Informe sua senha ou ADMIN_TOKEN.");
   }
 
   const cache = CacheService.getScriptCache();
@@ -1677,15 +2030,17 @@ function verifyResearcherOrAdminToken_(rawToken) {
   if (adminToken && safeEqual_(provided, adminToken)) {
     cache.remove(failKey);
     const adminName = getConfigProperty_("ADMIN_NAME", "Coordenação");
-    return { nome: adminName, cargo: "Coordenação GEOTEC", is_admin: true };
+    return { nome: adminName, cargo: "Coordenação GEOTEC", login: "admin", is_admin: true };
   }
 
-  // 2. Procura na aba Pesquisadores (múltiplas senhas nominais com validade opcional)
+  // 2. Valida na aba Pesquisadores (Login + Senha SHA-256 com Salt, Ativo = SIM e Validade)
   const sheet = getOrCreateResearchersSheet_();
   if (sheet && sheet.getLastRow() > 1) {
     const values = sheet.getDataRange().getValues();
     const headers = values[0];
-    const idxToken = headers.indexOf("Token");
+    const idxLogin = headers.indexOf("Login");
+    const idxHash = headers.indexOf("Senha_Hash");
+    const idxSalt = headers.indexOf("Salt");
     const idxNome = headers.indexOf("Nome");
     const idxCargo = headers.indexOf("Cargo");
     const idxAtivo = headers.indexOf("Ativo");
@@ -1693,31 +2048,45 @@ function verifyResearcherOrAdminToken_(rawToken) {
 
     const nowMs = Date.now();
     for (let i = 1; i < values.length; i++) {
-      const rowToken = idxToken >= 0 ? String(values[i][idxToken] || "").trim() : "";
-      if (!rowToken || !safeEqual_(provided, rowToken)) continue;
+      const rowLogin = idxLogin >= 0 ? String(values[i][idxLogin] || "").trim().toLowerCase() : "";
+      if (!rowLogin) continue;
+      if (providedLogin && rowLogin !== providedLogin) continue;
 
-      const ativoStr = idxAtivo >= 0 ? String(values[i][idxAtivo] || "SIM").trim().toUpperCase() : "SIM";
-      if (ativoStr === "NAO" || ativoStr === "NÃO" || ativoStr === "FALSE" || ativoStr === "0") {
-        throw new Error("VALIDATION: Este código de pesquisador está desativado.");
+      const rowHash = idxHash >= 0 ? String(values[i][idxHash] || "").trim() : "";
+      const rowSalt = idxSalt >= 0 ? String(values[i][idxSalt] || "").trim() : "";
+      const computed = sha256Hex_(rowSalt + ":" + provided);
+
+      if (!rowHash || !safeEqual_(computed, rowHash)) {
+        if (providedLogin) break;
+        continue;
+      }
+
+      const ativoStr = idxAtivo >= 0 ? String(values[i][idxAtivo] || "PENDENTE").trim().toUpperCase() : "PENDENTE";
+      if (ativoStr === "PENDENTE") {
+        throw new Error("VALIDATION: Sua inscrição ainda aguarda aprovação da coordenação no Dashboard Privado.");
+      }
+      if (ativoStr !== "SIM" && ativoStr !== "TRUE" && ativoStr !== "1") {
+        throw new Error("VALIDATION: Este acesso de pesquisador está desativado.");
       }
 
       const rawVal = idxValidade >= 0 ? values[i][idxValidade] : "";
       if (rawVal) {
-        const expDate = rawVal instanceof Date ? rawVal : new Date(String(rawVal) + "T23:59:59");
+        const expDate = rawVal instanceof Date ? rawVal : new Date(String(rawVal).slice(0, 10) + "T23:59:59");
         if (!isNaN(expDate.getTime()) && nowMs > expDate.getTime()) {
-          throw new Error("VALIDATION: A validade deste código de pesquisador expirou.");
+          throw new Error("VALIDATION: A validade deste acesso de pesquisador expirou.");
         }
       }
 
       cache.remove(failKey);
       return {
-        nome: idxNome >= 0 && values[i][idxNome] ? String(values[i][idxNome]).trim() : "Pesquisador",
+        nome: idxNome >= 0 && values[i][idxNome] ? String(values[i][idxNome]).trim() : rowLogin,
         cargo: idxCargo >= 0 && values[i][idxCargo] ? String(values[i][idxCargo]).trim() : "Pesquisador GEOTEC",
+        login: rowLogin,
         is_admin: false
       };
     }
   }
 
   cache.put(failKey, String(fails + 1), ADMIN_LOCKOUT_SECONDS);
-  throw new Error("VALIDATION: Código de acesso inválido.");
+  throw new Error("VALIDATION: Login ou senha inválidos.");
 }

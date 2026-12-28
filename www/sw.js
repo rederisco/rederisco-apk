@@ -1,7 +1,7 @@
 /**
  * RedeRisco - Service Worker leve para PWA instalável e cache básico (v4 endurecida)
  */
-const CACHE_NAME = "rederisco-static-v6";
+const CACHE_NAME = "rederisco-static-v7";
 const STATIC_ASSETS = [
   "./",
   "./index.html",

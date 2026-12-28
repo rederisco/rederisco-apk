@@ -1,39 +1,37 @@
 /**
- * RedeRisco v5.0.0 — Área do Pesquisador (Geoprocessamento Leve + Exportação Cartográfica)
- * - Autenticação restrita via ADMIN_TOKEN ou tokens nominais da aba "Pesquisadores" no Apps Script
+ * RedeRisco v5.0.0 — Suite GIS Completa da Área do Pesquisador
+ * - Login nominal (Login + Senha) ou ADMIN_TOKEN direto
+ * - Cadastro de novos pesquisadores exigindo ADMIN_TOKEN (hash SHA-256 + salt no servidor)
  * - Auditoria nominal automática na aba AuditLog (visível no Dashboard Privado Admin)
- * - Sobreposição de Shapefile (.zip), KML, KMZ e GeoJSON
- * - Criação interativa de Polígonos com cálculo geodésico de área e perímetro
- * - Exportação de mapas em JPEG, PNG (HD), PDF, GeoJSON e KML
+ * - 4 Basemaps: Satélite + Ruas, Mapa de Ruas, Topográfico/Relevo, Cinza Cartográfico
+ * - Sobreposição: Shapefile (.zip), KML, KMZ e GeoJSON
+ * - Desenho de Polígonos (área + perímetro), Linhas/Medição (distância) e Pontos de Campo
+ * - Geoprocessamento: Buffer (m), Análise Ponto-em-Polígono (densidade), Envoltória Convexa, Centróide, Mancha (Heatmap), Grade WGS84 e Cursor WGS84/GMS/UTM 25S
+ * - Legenda interativa no mapa + Exportação em JPEG, PNG (HD), PDF, GeoJSON e KML
  */
 (function () {
   const RESEARCHER_SESSION_KEY = "rederisco_researcher_session";
-  const LAYER_PALETTE = [
-    "#f59e0b",
-    "#06b6d4",
-    "#a855f7",
-    "#10b981",
-    "#ef4444",
-    "#3b82f6",
-    "#ec4899"
-  ];
+  const LAYER_PALETTE = ["#f59e0b", "#06b6d4", "#a855f7", "#10b981", "#ef4444", "#3b82f6", "#ec4899"];
 
-  let researcherSession = null; // { token, nome, cargo, is_admin }
+  let researcherSession = null;
   let resMap = null;
-  let resSatGroup = null;
-  let resStreetLayer = null;
-  let resUsingSat = true;
+  let resBasemaps = {};
+  let activeResBasemapKey = "satellite";
   let resCommLayerGroup = null;
+  let resHeatLayer = null;
+  let resGraticuleGroup = null;
   let resShowCommPoints = true;
+  let resShowHeat = false;
+  let resShowGrid = false;
 
-  // Camadas importadas ou polígonos desenhados
-  // Item: { id, name, sourceType, geojson, color, opacity, visible, areaM2, perimeterM, leafletLayer }
+  // Camadas importadas, desenhadas ou geradas por geoprocessamento
   let resLayers = [];
   let resLayerSeq = 1;
+  let lastAnalysisSummaryHtml = "";
 
-  // Estado de desenho de polígono
-  let isDrawingPoly = false;
-  let drawVertices = []; // Array<[lat, lng]>
+  // Modo de desenho: null | "polygon" | "line" | "point"
+  let drawMode = null;
+  let drawVertices = [];
   let drawPreviewGroup = null;
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -42,27 +40,42 @@
   });
 
   // ============================================================================
-  // 1. ENTRADA PELO MENU HUB E AUTENTICAÇÃO (ADMIN_TOKEN OU TOKEN NOMINAL)
+  // 1. AUTENTICAÇÃO E CADASTRO DE PESQUISADORES (EXIGE ADMIN_TOKEN NO CADASTRO)
   // ============================================================================
   function initResearcherEntryAndAuth() {
     const entryBtn = document.getElementById("btn-open-researcher-entry");
     const authModal = document.getElementById("researcher-auth-modal");
     const closeAuthBtn = document.getElementById("btn-close-researcher-auth");
     const cancelAuthBtn = document.getElementById("btn-cancel-researcher-auth");
-    const authForm = document.getElementById("researcher-auth-form");
-    const tokenInput = document.getElementById("input-researcher-token");
+    const cancelRegBtn = document.getElementById("btn-cancel-researcher-reg");
+    const tabLogin = document.getElementById("tab-res-login");
+    const tabReg = document.getElementById("tab-res-register");
+    const loginForm = document.getElementById("researcher-auth-form");
+    const regForm = document.getElementById("researcher-register-form");
     const errEl = document.getElementById("researcher-auth-error");
+    const regStatusEl = document.getElementById("researcher-reg-status");
 
-    if (!entryBtn || !authModal || !authForm) return;
+    if (!entryBtn || !authModal || !loginForm) return;
+
+    const switchAuthTab = (tab) => {
+      tabLogin?.classList.toggle("active", tab === "login");
+      tabReg?.classList.toggle("active", tab === "register");
+      loginForm.classList.toggle("hidden", tab !== "login");
+      regForm?.classList.toggle("hidden", tab !== "register");
+      errEl?.classList.add("hidden");
+      regStatusEl?.classList.add("hidden");
+    };
+
+    tabLogin?.addEventListener("click", () => switchAuthTab("login"));
+    tabReg?.addEventListener("click", () => switchAuthTab("register"));
 
     const closeAuth = () => {
       authModal.classList.add("hidden");
-      errEl.classList.add("hidden");
-      errEl.textContent = "";
+      errEl?.classList.add("hidden");
+      regStatusEl?.classList.add("hidden");
     };
 
     entryBtn.addEventListener("click", () => {
-      // Fecha o Menu Hub primeiro
       const hubOverlay = document.getElementById("hub-menu-overlay");
       if (hubOverlay) hubOverlay.classList.add("hidden");
       document.getElementById("btn-open-hub-menu")?.setAttribute("aria-expanded", "false");
@@ -74,23 +87,26 @@
         return;
       }
 
-      tokenInput.value = "";
-      errEl.classList.add("hidden");
+      switchAuthTab("login");
+      document.getElementById("input-researcher-token").value = "";
       authModal.classList.remove("hidden");
-      setTimeout(() => tokenInput.focus(), 100);
+      setTimeout(() => document.getElementById("input-researcher-login")?.focus(), 80);
     });
 
     closeAuthBtn?.addEventListener("click", closeAuth);
     cancelAuthBtn?.addEventListener("click", closeAuth);
+    cancelRegBtn?.addEventListener("click", closeAuth);
     authModal.addEventListener("click", (e) => {
       if (e.target === authModal) closeAuth();
     });
 
-    authForm.addEventListener("submit", async (e) => {
+    // Submit Login
+    loginForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const token = tokenInput.value.trim();
+      const login = (document.getElementById("input-researcher-login")?.value || "").trim().toLowerCase();
+      const token = (document.getElementById("input-researcher-token")?.value || "").trim();
       if (!token) {
-        errEl.textContent = "Informe seu código de pesquisador ou ADMIN_TOKEN.";
+        errEl.textContent = "Informe sua senha ou ADMIN_TOKEN.";
         errEl.classList.remove("hidden");
         return;
       }
@@ -101,9 +117,10 @@
       errEl.classList.add("hidden");
 
       try {
-        const profile = await authenticateResearcherToken(token);
+        const profile = await authenticateResearcherToken(token, login);
         researcherSession = {
           token,
+          login: profile.login || login,
           nome: profile.nome || "Pesquisador",
           cargo: profile.cargo || "Equipe GEOTEC",
           is_admin: Boolean(profile.is_admin)
@@ -114,11 +131,71 @@
         closeAuth();
         openResearcherWorkspace();
       } catch (err) {
-        errEl.textContent = err.message || "Código de acesso inválido.";
+        errEl.textContent = err.message || "Credenciais inválidas.";
         errEl.classList.remove("hidden");
       } finally {
         submitBtn.disabled = false;
         submitBtn.textContent = "Entrar";
+      }
+    });
+
+    // Submit Cadastro (EXIGE ADMIN_TOKEN!)
+    regForm?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const nome = (document.getElementById("reg-res-nome")?.value || "").trim();
+      const cargo = (document.getElementById("reg-res-cargo")?.value || "").trim() || "Pesquisador GEOTEC";
+      const login = (document.getElementById("reg-res-login")?.value || "").trim().toLowerCase();
+      const validade = (document.getElementById("reg-res-validade")?.value || "").trim();
+      const senha = document.getElementById("reg-res-senha")?.value || "";
+      const adminToken = (document.getElementById("reg-res-admin-token")?.value || "").trim();
+
+      const setRegMsg = (msg, type) => {
+        regStatusEl.textContent = msg;
+        regStatusEl.className = "form-status " + type;
+      };
+
+      if (nome.length < 2) return setRegMsg("Informe o nome completo do pesquisador.", "error");
+      if (!/^[a-z0-9._-]{3,30}$/.test(login)) {
+        return setRegMsg("Login inválido (use 3 a 30 caracteres sem espaços).", "error");
+      }
+      if (senha.length < 6) return setRegMsg("A senha deve ter no mínimo 6 caracteres.", "error");
+      if (!adminToken) return setRegMsg("Informe o ADMIN_TOKEN da coordenação para autorizar o cadastro.", "error");
+
+      const btn = document.getElementById("btn-submit-researcher-reg");
+      btn.disabled = true;
+      btn.textContent = "Cadastrando...";
+      setRegMsg("Validando autorização da coordenação...", "info");
+
+      try {
+        const endpoint = typeof APPS_SCRIPT_URL === "string" ? APPS_SCRIPT_URL : "";
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            action: "researcher_register",
+            admin_token: adminToken,
+            nome,
+            cargo,
+            login,
+            senha,
+            validade
+          })
+        });
+        if (!res.ok) throw new Error("Erro HTTP " + res.status);
+        const data = await res.json();
+        if (data.status !== "ok") {
+          throw new Error(data.message || "Falha no cadastro (verifique se o Code.gs atualizado foi publicado).");
+        }
+
+        regForm.reset();
+        setRegMsg(data.message || `Pesquisador "${nome}" cadastrado! Já pode entrar na aba Entrar.`, "success");
+        document.getElementById("input-researcher-login").value = login;
+        setTimeout(() => switchAuthTab("login"), 1800);
+      } catch (err) {
+        setRegMsg(err.message || "Não foi possível cadastrar.", "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Cadastrar Pesquisador";
       }
     });
   }
@@ -134,17 +211,16 @@
     }
   }
 
-  async function authenticateResearcherToken(token) {
+  async function authenticateResearcherToken(token, login) {
     const endpoint = typeof APPS_SCRIPT_URL === "string" ? APPS_SCRIPT_URL : "";
     if (!endpoint || endpoint.includes("COLE_AQUI")) {
       throw new Error("Apps Script não configurado.");
     }
 
-    // 1. Tenta o endpoint nominal novo (researcher_auth)
     const res = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({ action: "researcher_auth", token })
+      body: JSON.stringify({ action: "researcher_auth", login: login || "", token })
     });
     if (!res.ok) throw new Error("Erro HTTP " + res.status);
     const data = await res.json();
@@ -152,7 +228,7 @@
       return data;
     }
 
-    // 2. Fallback compatível caso o Code.gs publicado ainda esteja na versão anterior (valida ADMIN_TOKEN via admin_auth)
+    // Fallback compatível caso o Code.gs ainda esteja na versão anterior (valida ADMIN_TOKEN via admin_auth)
     const msg = String(data?.message || "");
     if (msg.toLowerCase().includes("coordenadas") || msg.toLowerCase().includes("endereço")) {
       const res2 = await fetch(endpoint, {
@@ -163,12 +239,12 @@
       if (!res2.ok) throw new Error("Erro HTTP " + res2.status);
       const data2 = await res2.json();
       if (data2 && data2.status === "ok" && data2.authenticated) {
-        return { nome: "Coordenação", cargo: "Admin RedeRisco", is_admin: true };
+        return { nome: "Coordenação", cargo: "Admin RedeRisco", login: "admin", is_admin: true };
       }
-      throw new Error(data2?.message || "Código de acesso inválido.");
+      throw new Error(data2?.message || "Credenciais inválidas.");
     }
 
-    throw new Error(msg || "Código de acesso inválido.");
+    throw new Error(msg || "Login ou senha inválidos.");
   }
 
   function logResearcherAction(evento, camada, detalhe) {
@@ -182,10 +258,9 @@
         `${escapeHtmlLocal(evento)}${camada ? `: <em>${escapeHtmlLocal(camada)}</em>` : ""}` +
         `${detalhe ? ` (${escapeHtmlLocal(detalhe)})` : ""}`;
       ul.insertBefore(li, ul.firstChild);
-      while (ul.children.length > 20) ul.removeChild(ul.lastChild);
+      while (ul.children.length > 25) ul.removeChild(ul.lastChild);
     }
 
-    // Grava também no AuditLog do Google Sheets (visível no Dashboard Privado Admin)
     const endpoint = typeof APPS_SCRIPT_URL === "string" ? APPS_SCRIPT_URL : "";
     if (researcherSession?.token && endpoint && !endpoint.includes("COLE_AQUI")) {
       fetch(endpoint, {
@@ -193,6 +268,7 @@
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify({
           action: "researcher_log",
+          login: researcherSession.login || "",
           token: researcherSession.token,
           evento,
           camada: camada || "",
@@ -203,7 +279,7 @@
   }
 
   // ============================================================================
-  // 2. WORKSPACE GIS + MAPA LEAFLET DEDICADO
+  // 2. WORKSPACE GIS + 4 BASEMAPS + GRADE WGS84 + CURSOR WGS84/GMS/UTM 25S
   // ============================================================================
   function openResearcherWorkspace() {
     const overlay = document.getElementById("researcher-overlay");
@@ -213,13 +289,15 @@
     const roleEl = document.getElementById("researcher-role-sub");
     if (greetEl) greetEl.textContent = `Olá, ${researcherSession?.nome || "Pesquisador"}!`;
     if (roleEl) {
-      roleEl.textContent = `${researcherSession?.cargo || "GEOTEC"} • Shapefile, KML, GeoJSON e Polígonos`;
+      roleEl.textContent = `${researcherSession?.cargo || "GEOTEC"} • Suite GIS Completa`;
     }
 
     overlay.classList.remove("hidden");
     initResearcherMap();
     renderCommunityOverlayInResearcher();
-    logResearcherAction("ACESSO", "Sessão iniciada", researcherSession?.cargo || "");
+    renderResearcherMapLegend();
+    refreshBufferTargetSelect();
+    logResearcherAction("ACESSO", "Suite GIS aberta", researcherSession?.cargo || "");
   }
 
   function initResearcherMap() {
@@ -239,112 +317,264 @@
       preferCanvas: true
     });
 
-    const sat = L.tileLayer(
+    const esriSat = L.tileLayer(
       "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
       { maxZoom: 19, crossOrigin: "anonymous", attribution: "Esri" }
     );
-    const roads = L.tileLayer(
+    const esriRoads = L.tileLayer(
       "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}",
       { maxZoom: 19, opacity: 0.92, crossOrigin: "anonymous" }
     );
-    resSatGroup = L.layerGroup([sat, roads]).addTo(resMap);
-
-    resStreetLayer = L.tileLayer(
+    const esriStreet = L.tileLayer(
       "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
       { maxZoom: 19, crossOrigin: "anonymous", attribution: "Esri" }
     );
+    const esriTopo = L.tileLayer(
+      "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
+      { maxZoom: 19, crossOrigin: "anonymous", attribution: "Esri Topo" }
+    );
+    const esriGrayBase = L.tileLayer(
+      "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+      { maxZoom: 16, crossOrigin: "anonymous", attribution: "Esri Gray" }
+    );
+    const esriGrayRef = L.tileLayer(
+      "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+      { maxZoom: 16, crossOrigin: "anonymous" }
+    );
+
+    resBasemaps = {
+      satellite: L.layerGroup([esriSat, esriRoads]),
+      street: esriStreet,
+      topo: esriTopo,
+      gray: L.layerGroup([esriGrayBase, esriGrayRef])
+    };
+    resBasemaps.satellite.addTo(resMap);
+    activeResBasemapKey = "satellite";
 
     resCommLayerGroup = L.layerGroup().addTo(resMap);
+    resGraticuleGroup = L.layerGroup().addTo(resMap);
     drawPreviewGroup = L.layerGroup().addTo(resMap);
 
+    resMap.on("mousemove", (e) => updateCoordStatusBar(e.latlng.lat, e.latlng.lng));
+    resMap.on("moveend zoomend", () => {
+      const c = resMap.getCenter();
+      updateCoordStatusBar(c.lat, c.lng);
+      if (resShowGrid) drawGraticuleOverlay();
+    });
+
     resMap.on("click", (e) => {
-      if (!isDrawingPoly) return;
+      updateCoordStatusBar(e.latlng.lat, e.latlng.lng);
+      if (!drawMode) return;
+      if (drawMode === "point") {
+        drawVertices = [[e.latlng.lat, e.latlng.lng]];
+        updateDrawPreview();
+        return;
+      }
       drawVertices.push([e.latlng.lat, e.latlng.lng]);
       updateDrawPreview();
     });
 
+    updateCoordStatusBar(initCenter[0], initCenter[1]);
     setTimeout(() => resMap.invalidateSize(), 150);
+  }
+
+  function setResearcherBasemap(key) {
+    if (!resMap || !resBasemaps[key] || key === activeResBasemapKey) return;
+    if (resBasemaps[activeResBasemapKey]) resMap.removeLayer(resBasemaps[activeResBasemapKey]);
+    resBasemaps[key].addTo(resMap);
+    activeResBasemapKey = key;
+  }
+
+  function updateCoordStatusBar(lat, lng) {
+    const el = document.getElementById("res-coord-status");
+    if (!el || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    const utm = latLngToUtm25S(lat, lng);
+    const dms = `${toDms(lat, true)} ${toDms(lng, false)}`;
+    el.textContent = `WGS84: ${lat.toFixed(5)}, ${lng.toFixed(5)} • ${dms} • UTM 25S: ${utm.e}E ${utm.n}N`;
+  }
+
+  function toDms(deg, isLat) {
+    const hemi = isLat ? (deg >= 0 ? "N" : "S") : deg >= 0 ? "E" : "W";
+    const abs = Math.abs(deg);
+    const d = Math.floor(abs);
+    const mFloat = (abs - d) * 60;
+    const m = Math.floor(mFloat);
+    const s = Math.round((mFloat - m) * 60);
+    return `${d}°${String(m).padStart(2, "0")}'${String(s).padStart(2, "0")}"${hemi}`;
+  }
+
+  /**
+   * Conversão WGS84 -> UTM Zona 25S (SIRGAS 2000 / Recife e RMR — Meridiano Central -33°).
+   */
+  function latLngToUtm25S(latDeg, lngDeg) {
+    const a = 6378137.0;
+    const f = 1 / 298.257223563;
+    const k0 = 0.9996;
+    const e2 = 2 * f - f * f;
+    const ep2 = e2 / (1 - e2);
+    const lat = (latDeg * Math.PI) / 180;
+    const lon = (lngDeg * Math.PI) / 180;
+    const lon0 = (-33 * Math.PI) / 180;
+
+    const sinL = Math.sin(lat);
+    const cosL = Math.cos(lat);
+    const tanL = Math.tan(lat);
+
+    const N = a / Math.sqrt(1 - e2 * sinL * sinL);
+    const T = tanL * tanL;
+    const C = ep2 * cosL * cosL;
+    const A = cosL * (lon - lon0);
+
+    const M =
+      a *
+      ((1 - e2 / 4 - (3 * e2 * e2) / 64 - (5 * e2 * e2 * e2) / 256) * lat -
+        ((3 * e2) / 8 + (3 * e2 * e2) / 32 + (45 * e2 * e2 * e2) / 1024) * Math.sin(2 * lat) +
+        ((15 * e2 * e2) / 256 + (45 * e2 * e2 * e2) / 1024) * Math.sin(4 * lat) -
+        ((35 * e2 * e2 * e2) / 3072) * Math.sin(6 * lat));
+
+    const easting =
+      500000 +
+      k0 * N * (A + ((1 - T + C) * Math.pow(A, 3)) / 6 + ((5 - 18 * T + T * T + 72 * C - 58 * ep2) * Math.pow(A, 5)) / 120);
+    const northing =
+      (latDeg < 0 ? 10000000 : 0) +
+      k0 *
+        (M +
+          N *
+            tanL *
+            ((A * A) / 2 +
+              ((5 - T + 9 * C + 4 * C * C) * Math.pow(A, 4)) / 24 +
+              ((61 - 58 * T + T * T + 600 * C - 330 * ep2) * Math.pow(A, 6)) / 720));
+
+    return { e: Math.round(easting), n: Math.round(northing) };
+  }
+
+  function drawGraticuleOverlay() {
+    if (!resMap || !resGraticuleGroup) return;
+    resGraticuleGroup.clearLayers();
+    if (!resShowGrid) return;
+
+    const bounds = resMap.getBounds();
+    const zoom = resMap.getZoom();
+    const step = zoom >= 16 ? 0.002 : zoom >= 14 ? 0.005 : zoom >= 12 ? 0.02 : 0.05;
+
+    const minLat = Math.floor(bounds.getSouth() / step) * step;
+    const maxLat = Math.ceil(bounds.getNorth() / step) * step;
+    const minLng = Math.floor(bounds.getWest() / step) * step;
+    const maxLng = Math.ceil(bounds.getEast() / step) * step;
+
+    const lineStyle = { color: "#94a3b8", weight: 1, opacity: 0.45, dashArray: "4,4", interactive: false };
+
+    for (let lat = minLat; lat <= maxLat; lat += step) {
+      L.polyline([[lat, minLng], [lat, maxLng]], lineStyle).addTo(resGraticuleGroup);
+    }
+    for (let lng = minLng; lng <= maxLng; lng += step) {
+      L.polyline([[minLat, lng], [maxLat, lng]], lineStyle).addTo(resGraticuleGroup);
+    }
+  }
+
+  function getCommunityPointsValid() {
+    const pts = typeof allPoints !== "undefined" && Array.isArray(allPoints) ? allPoints : [];
+    return pts.filter((p) => Number.isFinite(parseFloat(p.latitude)) && Number.isFinite(parseFloat(p.longitude)));
   }
 
   function renderCommunityOverlayInResearcher() {
     if (!resMap || !resCommLayerGroup) return;
     resCommLayerGroup.clearLayers();
-    if (!resShowCommPoints) return;
+    if (resHeatLayer && resMap.hasLayer(resHeatLayer)) {
+      resMap.removeLayer(resHeatLayer);
+      resHeatLayer = null;
+    }
 
-    // Contornos KML das 3 comunidades
-    const commObj = typeof COMMUNITIES === "object" ? COMMUNITIES : {};
-    Object.values(commObj).forEach(async (comm) => {
-      if (!comm.kmlUrl) return;
-      try {
-        const res = await fetch(comm.kmlUrl);
-        if (!res.ok) return;
-        const text = await res.text();
-        const gj = parseKmlTextToGeoJson(text);
-        if (gj && gj.features.length && resShowCommPoints) {
-          L.geoJSON(gj, {
-            interactive: false,
-            style: () => ({ color: "#ef4444", weight: 2.2, fill: false, opacity: 0.85 })
-          }).addTo(resCommLayerGroup);
-        }
-      } catch (_) {}
-    });
+    if (resShowCommPoints) {
+      const commObj = typeof COMMUNITIES === "object" ? COMMUNITIES : {};
+      Object.values(commObj).forEach(async (comm) => {
+        if (!comm.kmlUrl) return;
+        try {
+          const res = await fetch(comm.kmlUrl);
+          if (!res.ok) return;
+          const text = await res.text();
+          const gj = parseKmlTextToGeoJson(text);
+          if (gj && gj.features.length && resShowCommPoints) {
+            L.geoJSON(gj, {
+              interactive: false,
+              style: () => ({ color: "#ef4444", weight: 2.2, fill: false, opacity: 0.85 })
+            }).addTo(resCommLayerGroup);
+          }
+        } catch (_) {}
+      });
 
-    // Pontos carregados da comunidade ativa
-    const pts = typeof allPoints !== "undefined" && Array.isArray(allPoints) ? allPoints : [];
-    pts.forEach((p) => {
-      const lat = parseFloat(p.latitude);
-      const lng = parseFloat(p.longitude);
-      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
-      L.circleMarker([lat, lng], {
-        radius: 5,
-        fillColor: "#e67e22",
-        color: "#ffffff",
-        weight: 1.5,
-        fillOpacity: 0.9
-      })
-        .bindPopup(`<strong>${escapeHtmlLocal(p.endereco || p.id || "Registro")}</strong><br/>${escapeHtmlLocal(p.descricao || "")}`)
-        .addTo(resCommLayerGroup);
-    });
+      getCommunityPointsValid().forEach((p) => {
+        const lat = parseFloat(p.latitude);
+        const lng = parseFloat(p.longitude);
+        L.circleMarker([lat, lng], {
+          radius: 5,
+          fillColor: "#e67e22",
+          color: "#ffffff",
+          weight: 1.5,
+          fillOpacity: 0.9
+        })
+          .bindPopup(`<strong>${escapeHtmlLocal(p.endereco || p.id || "Registro")}</strong><br/>${escapeHtmlLocal(p.descricao || "")}`)
+          .addTo(resCommLayerGroup);
+      });
+    }
+
+    if (resShowHeat && typeof createManchaCanvasLayer === "function") {
+      const coords = getCommunityPointsValid().map((p) => [parseFloat(p.latitude), parseFloat(p.longitude)]);
+      if (coords.length) {
+        resHeatLayer = createManchaCanvasLayer(coords).addTo(resMap);
+      }
+    }
+
+    renderResearcherMapLegend();
   }
 
   // ============================================================================
-  // 3. CONTROLES, IMPORTAÇÃO (SHAPEFILE .ZIP / KML / KMZ / GEOJSON) E POLÍGONOS
+  // 3. TOOLBAR, IMPORTAÇÃO, DESENHO (POLÍGONO / LINHA / PONTO) E LEGENDA
   // ============================================================================
   function initResearcherToolbarAndSidebar() {
     const overlay = document.getElementById("researcher-overlay");
     const sidebar = document.getElementById("researcher-sidebar");
 
     document.getElementById("btn-close-researcher")?.addEventListener("click", () => {
-      cancelPolygonDrawing();
+      cancelGeometryDrawing();
       overlay?.classList.add("hidden");
     });
 
     document.getElementById("btn-researcher-logout")?.addEventListener("click", () => {
-      cancelPolygonDrawing();
+      cancelGeometryDrawing();
       researcherSession = null;
       try { sessionStorage.removeItem(RESEARCHER_SESSION_KEY); } catch (_) {}
       overlay?.classList.add("hidden");
       if (typeof showToast === "function") showToast("Sessão de pesquisador encerrada.", false, 2200);
     });
 
-    document.getElementById("btn-res-basemap")?.addEventListener("click", (e) => {
-      if (!resMap) return;
-      resUsingSat = !resUsingSat;
-      if (resUsingSat) {
-        resMap.removeLayer(resStreetLayer);
-        resSatGroup.addTo(resMap);
-        e.target.textContent = "Satélite";
-      } else {
-        resMap.removeLayer(resSatGroup);
-        resStreetLayer.addTo(resMap);
-        e.target.textContent = "Mapa";
-      }
+    document.getElementById("select-res-basemap")?.addEventListener("change", (e) => {
+      setResearcherBasemap(e.target.value);
     });
 
     document.getElementById("btn-res-toggle-points")?.addEventListener("click", (e) => {
       resShowCommPoints = !resShowCommPoints;
       e.target.classList.toggle("active", resShowCommPoints);
       renderCommunityOverlayInResearcher();
+    });
+
+    document.getElementById("btn-res-toggle-heat")?.addEventListener("click", (e) => {
+      resShowHeat = !resShowHeat;
+      e.target.classList.toggle("active", resShowHeat);
+      renderCommunityOverlayInResearcher();
+    });
+
+    document.getElementById("btn-res-toggle-grid")?.addEventListener("click", (e) => {
+      resShowGrid = !resShowGrid;
+      e.target.classList.toggle("active", resShowGrid);
+      drawGraticuleOverlay();
+    });
+
+    document.getElementById("btn-toggle-res-legend")?.addEventListener("click", () => {
+      const leg = document.getElementById("res-map-legend");
+      const chev = document.getElementById("res-legend-chev");
+      const collapsed = leg?.classList.toggle("collapsed");
+      if (chev) chev.textContent = collapsed ? "▸" : "▾";
     });
 
     document.getElementById("btn-res-toggle-drawer")?.addEventListener("click", () => {
@@ -358,7 +588,6 @@
       e.target.value = "";
     });
 
-    // Importar Shapefile (.zip), KML, KMZ ou GeoJSON
     document.getElementById("input-res-file")?.addEventListener("change", async (e) => {
       const files = Array.from(e.target.files || []);
       for (const file of files) {
@@ -367,22 +596,25 @@
       e.target.value = "";
     });
 
-    // Desenho de Polígonos
-    document.getElementById("btn-res-draw-poly")?.addEventListener("click", () => {
-      if (isDrawingPoly) {
-        cancelPolygonDrawing();
-      } else {
-        startPolygonDrawing();
-      }
-    });
+    // Desenho: Polígono, Linha/Medir, Ponto
+    document.getElementById("btn-res-draw-poly")?.addEventListener("click", () => toggleDrawMode("polygon"));
+    document.getElementById("btn-res-draw-line")?.addEventListener("click", () => toggleDrawMode("line"));
+    document.getElementById("btn-res-draw-point")?.addEventListener("click", () => toggleDrawMode("point"));
+
     document.getElementById("btn-res-poly-undo")?.addEventListener("click", () => {
       if (drawVertices.length > 0) {
         drawVertices.pop();
         updateDrawPreview();
       }
     });
-    document.getElementById("btn-res-poly-cancel")?.addEventListener("click", cancelPolygonDrawing);
-    document.getElementById("btn-res-poly-finish")?.addEventListener("click", finishPolygonDrawing);
+    document.getElementById("btn-res-poly-cancel")?.addEventListener("click", cancelGeometryDrawing);
+    document.getElementById("btn-res-poly-finish")?.addEventListener("click", finishGeometryDrawing);
+
+    // Geoprocessamento: Buffer, Ponto-em-Polígono, Envoltória Convexa, Centróide
+    document.getElementById("btn-res-run-buffer")?.addEventListener("click", runSpatialBufferTool);
+    document.getElementById("btn-res-point-in-poly")?.addEventListener("click", runPointInPolygonAnalysis);
+    document.getElementById("btn-res-convex-hull")?.addEventListener("click", runConvexHullTool);
+    document.getElementById("btn-res-centroid")?.addEventListener("click", runCentroidTool);
 
     // Exportações
     document.getElementById("btn-res-exp-jpg")?.addEventListener("click", () => exportMapImage("image/jpeg", "jpg"));
@@ -392,6 +624,402 @@
     document.getElementById("btn-res-exp-kml")?.addEventListener("click", exportCombinedKML);
   }
 
+  function toggleDrawMode(mode) {
+    if (drawMode === mode) {
+      cancelGeometryDrawing();
+      return;
+    }
+    drawMode = mode;
+    drawVertices = [];
+    document.getElementById("res-draw-bar")?.classList.remove("hidden");
+    document.getElementById("researcher-sidebar")?.classList.remove("open");
+
+    const titleEl = document.getElementById("res-draw-mode-title");
+    const nameInput = document.getElementById("input-poly-name");
+    if (mode === "polygon") {
+      if (titleEl) titleEl.textContent = "Desenhando Polígono:";
+      if (nameInput) nameInput.value = `Polígono ${resLayerSeq}`;
+    } else if (mode === "line") {
+      if (titleEl) titleEl.textContent = "Medindo Linha / Transecto:";
+      if (nameInput) nameInput.value = `Transecto ${resLayerSeq}`;
+    } else {
+      if (titleEl) titleEl.textContent = "Marcando Ponto de Campo:";
+      if (nameInput) nameInput.value = `Ponto Campo ${resLayerSeq}`;
+    }
+    updateDrawPreview();
+  }
+
+  function cancelGeometryDrawing() {
+    drawMode = null;
+    drawVertices = [];
+    drawPreviewGroup?.clearLayers();
+    document.getElementById("res-draw-bar")?.classList.add("hidden");
+  }
+
+  function updateDrawPreview() {
+    if (!drawPreviewGroup) return;
+    drawPreviewGroup.clearLayers();
+    const color = document.getElementById("input-poly-color")?.value || "#e67e22";
+
+    drawVertices.forEach(([lat, lng]) => {
+      L.circleMarker([lat, lng], {
+        radius: 5.5,
+        fillColor: "#ffffff",
+        color,
+        weight: 2.5,
+        fillOpacity: 1
+      }).addTo(drawPreviewGroup);
+    });
+
+    if (drawMode === "line" && drawVertices.length >= 2) {
+      L.polyline(drawVertices, { color, weight: 3, dashArray: "6,5" }).addTo(drawPreviewGroup);
+    } else if (drawMode === "polygon") {
+      if (drawVertices.length >= 2) L.polyline(drawVertices, { color, weight: 2.5, dashArray: "6,5" }).addTo(drawPreviewGroup);
+      if (drawVertices.length >= 3) L.polygon(drawVertices, { color, weight: 2.5, fillColor: color, fillOpacity: 0.25 }).addTo(drawPreviewGroup);
+    }
+
+    const statsEl = document.getElementById("res-draw-stats");
+    if (!statsEl) return;
+
+    if (drawMode === "point") {
+      if (!drawVertices.length) {
+        statsEl.textContent = "Toque no mapa para marcar a coordenada do ponto de campo";
+      } else {
+        const [lat, lng] = drawVertices[0];
+        const utm = latLngToUtm25S(lat, lng);
+        statsEl.textContent = `WGS84: ${lat.toFixed(5)}, ${lng.toFixed(5)} • UTM 25S: ${utm.e}E ${utm.n}N`;
+      }
+    } else if (drawMode === "line") {
+      if (drawVertices.length < 2) {
+        statsEl.textContent = `${drawVertices.length} ponto(s) — marque ao menos 2 pontos para medir distância`;
+      } else {
+        const dist = computePolylineLengthM(drawVertices);
+        statsEl.textContent = `${drawVertices.length} vértices • Extensão total: ${formatPerimeterText(dist)}`;
+      }
+    } else {
+      if (drawVertices.length < 3) {
+        statsEl.textContent = `${drawVertices.length} vértice(s) — marque ao menos 3 pontos para fechar o polígono`;
+      } else {
+        const area = computeSphericalPolygonAreaM2(drawVertices);
+        const perim = computePolygonPerimeterM(drawVertices);
+        statsEl.textContent = `${drawVertices.length} vértices • Área: ${formatAreaText(area)} • Perímetro: ${formatPerimeterText(perim)}`;
+      }
+    }
+  }
+
+  function finishGeometryDrawing() {
+    const color = document.getElementById("input-poly-color")?.value || "#e67e22";
+    const name = (document.getElementById("input-poly-name")?.value || "").trim() || `Geometria ${resLayerSeq}`;
+    const who = researcherSession?.nome || "Pesquisador";
+
+    if (drawMode === "point") {
+      if (!drawVertices.length) return showToastSafe("Toque no mapa para marcar o ponto.", true);
+      const [lat, lng] = drawVertices[0];
+      const utm = latLngToUtm25S(lat, lng);
+      const geojson = {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            properties: { nome: name, autor: who, lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)), utm_25s: `${utm.e}E ${utm.n}N`, criado_em: new Date().toISOString() },
+            geometry: { type: "Point", coordinates: [lng, lat] }
+          }
+        ]
+      };
+      cancelGeometryDrawing();
+      addResearcherLayer({ name, sourceType: "Ponto Campo", geojson, color, opacity: 0.9 });
+      logResearcherAction("PONTO_CAMPO", name, `${lat.toFixed(5)}, ${lng.toFixed(5)}`);
+      showToastSafe(`Ponto "${name}" salvo no mapa!`, false);
+      return;
+    }
+
+    if (drawMode === "line") {
+      if (drawVertices.length < 2) return showToastSafe("Marque ao menos 2 pontos para a linha.", true);
+      const distM = computePolylineLengthM(drawVertices);
+      const geojson = {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            properties: { nome: name, autor: who, extensao_m: Math.round(distM), criado_em: new Date().toISOString() },
+            geometry: { type: "LineString", coordinates: drawVertices.map(([la, ln]) => [ln, la]) }
+          }
+        ]
+      };
+      cancelGeometryDrawing();
+      addResearcherLayer({ name, sourceType: "Linha / Medição", geojson, color, opacity: 0.2, perimeterM: distM });
+      logResearcherAction("MEDICAO_LINHA", name, formatPerimeterText(distM));
+      showToastSafe(`Linha "${name}" criada (${formatPerimeterText(distM)})!`, false);
+      return;
+    }
+
+    // Polygon
+    if (drawVertices.length < 3) return showToastSafe("Marque ao menos 3 pontos para fechar o polígono.", true);
+    const areaM2 = computeSphericalPolygonAreaM2(drawVertices);
+    const perimeterM = computePolygonPerimeterM(drawVertices);
+    const ringLngLat = drawVertices.map(([lat, lng]) => [lng, lat]);
+    ringLngLat.push(ringLngLat[0]);
+
+    const geojson = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { nome: name, autor: who, area_m2: Math.round(areaM2), perimetro_m: Math.round(perimeterM), criado_em: new Date().toISOString() },
+          geometry: { type: "Polygon", coordinates: [ringLngLat] }
+        }
+      ]
+    };
+
+    cancelGeometryDrawing();
+    addResearcherLayer({ name, sourceType: "Polígono", geojson, color, opacity: 0.3, areaM2, perimeterM });
+    logResearcherAction("POLIGONO", name, `${formatAreaText(areaM2)} • ${formatPerimeterText(perimeterM)}`);
+    showToastSafe(`Polígono "${name}" criado (${formatAreaText(areaM2)})!`, false);
+  }
+
+  // ============================================================================
+  // 4. ANÁLISE ESPACIAL REAL: BUFFER, PONTO-EM-POLÍGONO, CONVEX HULL E CENTRÓIDE
+  // ============================================================================
+  function refreshBufferTargetSelect() {
+    const sel = document.getElementById("select-buffer-target");
+    if (!sel) return;
+    const prev = sel.value;
+    sel.innerHTML = '<option value="__comm_points__">Pontos da Comunidade Ativa</option>';
+    resLayers.forEach((l) => {
+      const opt = document.createElement("option");
+      opt.value = l.id;
+      opt.textContent = `${l.name} (${l.sourceType})`;
+      sel.appendChild(opt);
+    });
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
+  }
+
+  function createGeodesicCircleRing(lat, lng, radiusM, steps = 28) {
+    const ring = [];
+    const latRad = (lat * Math.PI) / 180;
+    const dLat = radiusM / 111320;
+    const dLng = radiusM / (111320 * Math.max(0.15, Math.cos(latRad)));
+    for (let i = 0; i <= steps; i++) {
+      const ang = (i / steps) * 2 * Math.PI;
+      ring.push([lng + Math.cos(ang) * dLng, lat + Math.sin(ang) * dLat]);
+    }
+    return ring;
+  }
+
+  function runSpatialBufferTool() {
+    const targetId = document.getElementById("select-buffer-target")?.value || "__comm_points__";
+    const radiusM = Math.max(10, Math.min(5000, Number(document.getElementById("input-buffer-meters")?.value || 100)));
+    const features = [];
+    let label = "";
+
+    if (targetId === "__comm_points__") {
+      const pts = getCommunityPointsValid();
+      if (!pts.length) return showToastSafe("Nenhum ponto georreferenciado disponível.", true);
+      label = `Buffer ${radiusM}m (Ocorrências)`;
+      pts.forEach((p, i) => {
+        const lat = parseFloat(p.latitude);
+        const lng = parseFloat(p.longitude);
+        features.push({
+          type: "Feature",
+          properties: { origem: p.endereco || p.id || `Ponto ${i + 1}`, raio_m: radiusM },
+          geometry: { type: "Polygon", coordinates: [createGeodesicCircleRing(lat, lng, radiusM, 24)] }
+        });
+      });
+    } else {
+      const layer = resLayers.find((l) => l.id === targetId);
+      if (!layer) return showToastSafe("Selecione uma camada válida para gerar o Buffer.", true);
+      label = `Buffer ${radiusM}m (${layer.name})`;
+      (layer.geojson.features || []).forEach((f) => {
+        const g = f.geometry;
+        if (!g) return;
+        const ptsToBuffer = [];
+        if (g.type === "Point") ptsToBuffer.push(g.coordinates);
+        else if (g.type === "LineString") g.coordinates.forEach((c) => ptsToBuffer.push(c));
+        else if (g.type === "Polygon" && g.coordinates[0]) {
+          // Calcula centróide + raio equivalente + buffer
+          const ring = g.coordinates[0];
+          let cx = 0, cy = 0;
+          ring.forEach((c) => { cx += c[0]; cy += c[1]; });
+          cx /= ring.length; cy /= ring.length;
+          const expanded = ring.map(([lng, lat]) => {
+            const dx = lng - cx, dy = lat - cy;
+            const distDeg = Math.sqrt(dx * dx + dy * dy) || 0.0001;
+            const dLat = radiusM / 111320;
+            const dLng = radiusM / (111320 * Math.max(0.15, Math.cos((lat * Math.PI) / 180)));
+            return [lng + (dx / distDeg) * dLng, lat + (dy / distDeg) * dLat];
+          });
+          features.push({
+            type: "Feature",
+            properties: { origem: layer.name, raio_m: radiusM },
+            geometry: { type: "Polygon", coordinates: [expanded] }
+          });
+        }
+        ptsToBuffer.forEach(([lng, lat]) => {
+          features.push({
+            type: "Feature",
+            properties: { origem: layer.name, raio_m: radiusM },
+            geometry: { type: "Polygon", coordinates: [createGeodesicCircleRing(lat, lng, radiusM, 24)] }
+          });
+        });
+      });
+    }
+
+    if (!features.length) return showToastSafe("Não foi possível gerar buffer para essa camada.", true);
+    addResearcherLayer({
+      name: label,
+      sourceType: `Buffer ${radiusM}m`,
+      geojson: { type: "FeatureCollection", features },
+      color: "#06b6d4",
+      opacity: 0.22
+    });
+    logResearcherAction("BUFFER", label, `${features.length} feição(ões)`);
+    showToastSafe(`${label} gerado com sucesso!`, false);
+  }
+
+  function isPointInRing(lng, lat, ring) {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const xi = ring[i][0], yi = ring[i][1];
+      const xj = ring[j][0], yj = ring[j][1];
+      const intersect = yi > lat !== yj > lat && lng < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  function runPointInPolygonAnalysis() {
+    const polyLayers = resLayers.filter(
+      (l) =>
+        l.visible &&
+        (l.geojson.features || []).some((f) => f.geometry && (f.geometry.type === "Polygon" || f.geometry.type === "MultiPolygon"))
+    );
+    if (!polyLayers.length) {
+      return showToastSafe("Desenhe ou importe ao menos 1 polígono visível para analisar ocorrências dentro dele.", true);
+    }
+
+    const pts = getCommunityPointsValid();
+    const lines = [];
+
+    polyLayers.forEach((l) => {
+      const rings = [];
+      let totalAreaM2 = l.areaM2 || 0;
+      (l.geojson.features || []).forEach((f) => {
+        const g = f.geometry;
+        if (g?.type === "Polygon" && g.coordinates?.[0]) {
+          rings.push(g.coordinates[0]);
+          if (!l.areaM2) totalAreaM2 += computeSphericalPolygonAreaM2(g.coordinates[0].map(([ln, la]) => [la, ln]));
+        } else if (g?.type === "MultiPolygon") {
+          g.coordinates.forEach((p) => {
+            if (p?.[0]) {
+              rings.push(p[0]);
+              if (!l.areaM2) totalAreaM2 += computeSphericalPolygonAreaM2(p[0].map(([ln, la]) => [la, ln]));
+            }
+          });
+        }
+      });
+
+      const insidePts = pts.filter((p) => {
+        const lat = parseFloat(p.latitude);
+        const lng = parseFloat(p.longitude);
+        return rings.some((r) => isPointInRing(lng, lat, r));
+      });
+
+      const areaKm2 = totalAreaM2 / 1000000;
+      const density = areaKm2 > 0 ? (insidePts.length / areaKm2).toFixed(1) : "--";
+      lines.push(
+        `<strong>${escapeHtmlLocal(l.name)}</strong>: <strong>${insidePts.length}</strong> ocorrência(s) dentro ` +
+          `(${formatAreaText(totalAreaM2)} • Densidade: <strong>${density} pts/km²</strong>)`
+      );
+    });
+
+    const box = document.getElementById("res-analysis-output");
+    lastAnalysisSummaryHtml = lines.join("<br/>");
+    if (box) {
+      box.innerHTML = `<strong>Análise Ponto-em-Polígono:</strong><br/>${lastAnalysisSummaryHtml}`;
+      box.classList.remove("hidden");
+    }
+    logResearcherAction("PONTO_EM_POLIGONO", `${polyLayers.length} polígono(s)`, `${pts.length} pts avaliados`);
+    showToastSafe("Análise Ponto-em-Polígono concluída!", false);
+  }
+
+  function runConvexHullTool() {
+    const pts = getCommunityPointsValid().map((p) => [parseFloat(p.longitude), parseFloat(p.latitude)]);
+    if (pts.length < 3) return showToastSafe("É preciso ao menos 3 pontos para calcular a Envoltória Convexa.", true);
+
+    pts.sort((a, b) => (a[0] === b[0] ? a[1] - b[1] : a[0] - b[0]));
+    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+
+    const lower = [];
+    for (const p of pts) {
+      while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+      lower.push(p);
+    }
+    const upper = [];
+    for (let i = pts.length - 1; i >= 0; i--) {
+      const p = pts[i];
+      while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+      upper.push(p);
+    }
+    upper.pop();
+    lower.pop();
+    const hull = lower.concat(upper);
+    if (hull.length < 3) return showToastSafe("Pontos colineares — não formam área convexa.", true);
+
+    const closed = hull.concat([hull[0]]);
+    const latLngs = hull.map(([ln, la]) => [la, ln]);
+    const areaM2 = computeSphericalPolygonAreaM2(latLngs);
+    const perimM = computePolygonPerimeterM(latLngs);
+
+    const geojson = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { nome: "Envoltória Convexa", pontos_base: pts.length, area_m2: Math.round(areaM2), perimetro_m: Math.round(perimM) },
+          geometry: { type: "Polygon", coordinates: [closed] }
+        }
+      ]
+    };
+
+    addResearcherLayer({ name: "Envoltória Convexa", sourceType: "Convex Hull", geojson, color: "#a855f7", opacity: 0.2, areaM2, perimeterM: perimM });
+    logResearcherAction("ENVOLTORIA_CONVEXA", "Convex Hull", formatAreaText(areaM2));
+    showToastSafe(`Envoltória Convexa gerada (${formatAreaText(areaM2)})!`, false);
+  }
+
+  function runCentroidTool() {
+    const pts = getCommunityPointsValid();
+    if (!pts.length) return showToastSafe("Nenhum ponto disponível para calcular o centróide.", true);
+
+    let sumLat = 0, sumLng = 0;
+    pts.forEach((p) => { sumLat += parseFloat(p.latitude); sumLng += parseFloat(p.longitude); });
+    const cLat = sumLat / pts.length;
+    const cLng = sumLng / pts.length;
+    const utm = latLngToUtm25S(cLat, cLng);
+
+    const geojson = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { nome: "Centróide Médio", pontos_base: pts.length, lat: Number(cLat.toFixed(6)), lng: Number(cLng.toFixed(6)), utm_25s: `${utm.e}E ${utm.n}N` },
+          geometry: { type: "Point", coordinates: [cLng, cLat] }
+        }
+      ]
+    };
+
+    addResearcherLayer({ name: "Centróide das Ocorrências", sourceType: "Centróide", geojson, color: "#ec4899", opacity: 0.95 });
+    const box = document.getElementById("res-analysis-output");
+    if (box) {
+      box.innerHTML = `<strong>Centróide Médio (${pts.length} pts):</strong><br/>WGS84: ${cLat.toFixed(5)}, ${cLng.toFixed(5)}<br/>UTM 25S: ${utm.e}E ${utm.n}N`;
+      box.classList.remove("hidden");
+    }
+    logResearcherAction("CENTROIDE", "Centro Médio", `${cLat.toFixed(5)}, ${cLng.toFixed(5)}`);
+    showToastSafe("Centróide geométrico calculado!", false);
+  }
+
+  // ============================================================================
+  // 5. IMPORTAÇÃO (SHAPEFILE .ZIP / KML / KMZ / GEOJSON) E GERENCIADOR DE CAMADAS
+  // ============================================================================
   async function importSpatialFile(file) {
     const lower = String(file.name || "").toLowerCase();
     try {
@@ -400,31 +1028,22 @@
 
       if (lower.endsWith(".zip")) {
         sourceType = "Shapefile";
-        if (typeof window.shp !== "function") {
-          throw new Error("Biblioteca shpjs não carregada (verifique conexão).");
-        }
-        const buf = await file.arrayBuffer();
-        const parsed = await window.shp(buf);
+        if (typeof window.shp !== "function") throw new Error("Biblioteca shpjs indisponível sem conexão.");
+        const parsed = await window.shp(await file.arrayBuffer());
         geojson = normalizeToFeatureCollection(parsed);
       } else if (lower.endsWith(".kmz")) {
         sourceType = "KMZ";
-        if (typeof window.JSZip === "undefined") {
-          throw new Error("Biblioteca JSZip não carregada.");
-        }
-        const buf = await file.arrayBuffer();
-        const zip = await window.JSZip.loadAsync(buf);
+        if (typeof window.JSZip === "undefined") throw new Error("Biblioteca JSZip indisponível.");
+        const zip = await window.JSZip.loadAsync(await file.arrayBuffer());
         const kmlEntry = Object.values(zip.files).find((f) => !f.dir && f.name.toLowerCase().endsWith(".kml"));
         if (!kmlEntry) throw new Error("Nenhum arquivo .kml encontrado dentro do KMZ.");
-        const kmlText = await kmlEntry.async("string");
-        geojson = parseKmlTextToGeoJson(kmlText);
+        geojson = parseKmlTextToGeoJson(await kmlEntry.async("string"));
       } else if (lower.endsWith(".kml")) {
         sourceType = "KML";
-        const text = await file.text();
-        geojson = parseKmlTextToGeoJson(text);
+        geojson = parseKmlTextToGeoJson(await file.text());
       } else if (lower.endsWith(".geojson") || lower.endsWith(".json")) {
         sourceType = "GeoJSON";
-        const text = await file.text();
-        geojson = normalizeToFeatureCollection(JSON.parse(text));
+        geojson = normalizeToFeatureCollection(JSON.parse(await file.text()));
       } else {
         throw new Error("Formato não suportado. Use .zip (Shapefile), .kml, .kmz ou .geojson.");
       }
@@ -436,13 +1055,9 @@
       const cleanName = file.name.replace(/\.[^.]+$/, "");
       addResearcherLayer({ name: cleanName, sourceType, geojson });
       logResearcherAction("IMPORTACAO", cleanName, `${sourceType} • ${geojson.features.length} feição(ões)`);
-      if (typeof showToast === "function") {
-        showToast(`Camada "${cleanName}" (${sourceType}) carregada no mapa!`, false, 2800);
-      }
+      showToastSafe(`Camada "${cleanName}" (${sourceType}) carregada!`, false);
     } catch (err) {
-      if (typeof showToast === "function") {
-        showToast(`Erro ao importar ${file.name}: ${err.message}`, true, 4000);
-      }
+      showToastSafe(`Erro ao importar ${file.name}: ${err.message}`, true);
     }
   }
 
@@ -450,10 +1065,7 @@
     if (!obj) return { type: "FeatureCollection", features: [] };
     if (Array.isArray(obj)) {
       const features = [];
-      obj.forEach((item) => {
-        const fc = normalizeToFeatureCollection(item);
-        features.push(...fc.features);
-      });
+      obj.forEach((item) => features.push(...normalizeToFeatureCollection(item).features));
       return { type: "FeatureCollection", features };
     }
     if (obj.type === "FeatureCollection" && Array.isArray(obj.features)) return obj;
@@ -490,25 +1102,17 @@
         const outer = polys[j].getElementsByTagName("outerBoundaryIs")[0];
         const coordsEl = outer ? outer.getElementsByTagName("coordinates")[0] : polys[j].getElementsByTagName("coordinates")[0];
         const ring = parseCoords(coordsEl?.textContent);
-        if (ring.length >= 3) {
-          features.push({ type: "Feature", properties: props, geometry: { type: "Polygon", coordinates: [ring] } });
-        }
+        if (ring.length >= 3) features.push({ type: "Feature", properties: props, geometry: { type: "Polygon", coordinates: [ring] } });
       }
-
       const lines = pm.getElementsByTagName("LineString");
       for (let j = 0; j < lines.length; j++) {
         const coords = parseCoords(lines[j].getElementsByTagName("coordinates")[0]?.textContent);
-        if (coords.length >= 2) {
-          features.push({ type: "Feature", properties: props, geometry: { type: "LineString", coordinates: coords } });
-        }
+        if (coords.length >= 2) features.push({ type: "Feature", properties: props, geometry: { type: "LineString", coordinates: coords } });
       }
-
       const pts = pm.getElementsByTagName("Point");
       for (let j = 0; j < pts.length; j++) {
         const coords = parseCoords(pts[j].getElementsByTagName("coordinates")[0]?.textContent);
-        if (coords.length >= 1) {
-          features.push({ type: "Feature", properties: props, geometry: { type: "Point", coordinates: coords[0] } });
-        }
+        if (coords.length >= 1) features.push({ type: "Feature", properties: props, geometry: { type: "Point", coordinates: coords[0] } });
       }
     }
 
@@ -520,53 +1124,50 @@
     const chosenColor = color || LAYER_PALETTE[(resLayerSeq - 2) % LAYER_PALETTE.length];
 
     const leafletLayer = L.geoJSON(geojson, {
-      style: () => ({
-        color: chosenColor,
-        weight: 2.6,
-        opacity: 0.95,
-        fillColor: chosenColor,
-        fillOpacity: opacity
-      }),
+      style: () => ({ color: chosenColor, weight: 2.6, opacity: 0.95, fillColor: chosenColor, fillOpacity: opacity }),
       pointToLayer: (feature, latlng) =>
-        L.circleMarker(latlng, {
-          radius: 6,
-          fillColor: chosenColor,
-          color: "#ffffff",
-          weight: 2,
-          fillOpacity: 0.92
-        }),
+        L.circleMarker(latlng, { radius: 6.5, fillColor: chosenColor, color: "#ffffff", weight: 2, fillOpacity: 0.95 }),
       onEachFeature: (feature, layer) => {
-        const props = feature.properties || {};
-        const lines = Object.entries(props)
-          .slice(0, 6)
+        const lines = Object.entries(feature.properties || {})
+          .slice(0, 7)
           .map(([k, v]) => `<strong>${escapeHtmlLocal(k)}:</strong> ${escapeHtmlLocal(v)}`);
         if (lines.length) layer.bindPopup(lines.join("<br/>"));
       }
     }).addTo(resMap);
 
-    const entry = {
-      id,
-      name,
-      sourceType,
-      geojson,
-      color: chosenColor,
-      opacity,
-      visible: true,
-      areaM2,
-      perimeterM,
-      leafletLayer
-    };
+    const entry = { id, name, sourceType, geojson, color: chosenColor, opacity, visible: true, areaM2, perimeterM, leafletLayer };
     resLayers.push(entry);
 
     try {
       const bounds = leafletLayer.getBounds();
-      if (bounds && bounds.isValid()) {
-        resMap.fitBounds(bounds, { padding: [36, 36], maxZoom: 17 });
-      }
+      if (bounds && bounds.isValid()) resMap.fitBounds(bounds, { padding: [36, 36], maxZoom: 17 });
     } catch (_) {}
 
     renderResearcherLayersList();
+    renderResearcherMapLegend();
+    refreshBufferTargetSelect();
     return entry;
+  }
+
+  function renderResearcherMapLegend() {
+    const ul = document.getElementById("res-map-legend-items");
+    if (!ul) return;
+    const rows = [];
+    if (resShowCommPoints) {
+      rows.push('<li><span class="res-leg-swatch" style="background:#ef4444;border-radius:0;height:3px;"></span><span>Limites KML Oficiais</span></li>');
+      rows.push('<li><span class="res-leg-swatch" style="background:#e67e22;border-radius:50%;"></span><span>Ocorrências RedeRisco</span></li>');
+    }
+    if (resShowHeat) {
+      rows.push('<li><span class="res-leg-swatch" style="background:linear-gradient(90deg,#22c55e,#f59e0b,#dc2626);"></span><span>Mancha de Ocorrência</span></li>');
+    }
+    resLayers
+      .filter((l) => l.visible)
+      .forEach((l) => {
+        const suffix = l.areaM2 !== null ? ` (${formatAreaText(l.areaM2)})` : l.perimeterM !== null ? ` (${formatPerimeterText(l.perimeterM)})` : "";
+        rows.push(`<li><span class="res-leg-swatch" style="background:${l.color}"></span><span>${escapeHtmlLocal(l.name + suffix)}</span></li>`);
+      });
+
+    ul.innerHTML = rows.length ? rows.join("") : "<li>Nenhuma camada ativa</li>";
   }
 
   function renderResearcherLayersList() {
@@ -575,8 +1176,8 @@
     if (countEl) countEl.textContent = String(resLayers.length);
     if (!ul) return;
 
-    if (resLayers.length === 0) {
-      ul.innerHTML = '<li class="res-empty-item">Nenhuma camada sobreposta ou polígono criado ainda.</li>';
+    if (!resLayers.length) {
+      ul.innerHTML = '<li class="res-empty-item">Nenhuma camada sobreposta ou geometria criada ainda.</li>';
       return;
     }
 
@@ -585,7 +1186,9 @@
         const extra =
           l.areaM2 !== null
             ? `${l.sourceType} • ${formatAreaText(l.areaM2)} • ${formatPerimeterText(l.perimeterM)}`
-            : `${l.sourceType} • ${l.geojson.features.length} feição(ões)`;
+            : l.perimeterM !== null
+              ? `${l.sourceType} • ${formatPerimeterText(l.perimeterM)}`
+              : `${l.sourceType} • ${l.geojson.features.length} feição(ões)`;
         return `
           <li class="res-layer-item" data-layer-id="${l.id}">
             <div class="res-layer-top">
@@ -601,7 +1204,7 @@
             <div class="res-layer-meta">${escapeHtmlLocal(extra)}</div>
             <div class="res-layer-controls">
               <input type="color" class="res-color-pick res-layer-color" value="${l.color}" title="Cor da camada" />
-              <input type="range" class="res-layer-opacity" min="0" max="0.85" step="0.05" value="${l.opacity}" title="Opacidade do preenchimento" />
+              <input type="range" class="res-layer-opacity" min="0" max="0.85" step="0.05" value="${l.opacity}" title="Opacidade" />
             </div>
           </li>
         `;
@@ -617,11 +1220,13 @@
         item.visible = e.target.checked;
         if (item.visible) item.leafletLayer.addTo(resMap);
         else resMap.removeLayer(item.leafletLayer);
+        renderResearcherMapLegend();
       });
 
       li.querySelector(".res-layer-color").addEventListener("input", (e) => {
         item.color = e.target.value;
         item.leafletLayer.setStyle({ color: item.color, fillColor: item.color });
+        renderResearcherMapLegend();
       });
 
       li.querySelector(".res-layer-opacity").addEventListener("input", (e) => {
@@ -638,104 +1243,15 @@
         if (resMap.hasLayer(item.leafletLayer)) resMap.removeLayer(item.leafletLayer);
         resLayers = resLayers.filter((x) => x.id !== id);
         renderResearcherLayersList();
+        renderResearcherMapLegend();
+        refreshBufferTargetSelect();
       });
     });
   }
 
   // ============================================================================
-  // 4. FERRAMENTA DE CRIAÇÃO DE POLÍGONOS + CÁLCULO GEODÉSICO DE ÁREA/PERÍMETRO
+  // 6. CÁLCULOS GEODÉSICOS & EXPORTAÇÃO (JPEG, PNG HD, PDF, GEOJSON, KML)
   // ============================================================================
-  function startPolygonDrawing() {
-    isDrawingPoly = true;
-    drawVertices = [];
-    document.getElementById("res-draw-bar")?.classList.remove("hidden");
-    document.getElementById("researcher-sidebar")?.classList.remove("open");
-    const nameInput = document.getElementById("input-poly-name");
-    if (nameInput) nameInput.value = `Polígono ${resLayerSeq}`;
-    updateDrawPreview();
-  }
-
-  function cancelPolygonDrawing() {
-    isDrawingPoly = false;
-    drawVertices = [];
-    drawPreviewGroup?.clearLayers();
-    document.getElementById("res-draw-bar")?.classList.add("hidden");
-  }
-
-  function updateDrawPreview() {
-    if (!drawPreviewGroup) return;
-    drawPreviewGroup.clearLayers();
-    const color = document.getElementById("input-poly-color")?.value || "#e67e22";
-
-    drawVertices.forEach(([lat, lng]) => {
-      L.circleMarker([lat, lng], {
-        radius: 5.5,
-        fillColor: "#ffffff",
-        color,
-        weight: 2.5,
-        fillOpacity: 1
-      }).addTo(drawPreviewGroup);
-    });
-
-    if (drawVertices.length >= 2) {
-      L.polyline(drawVertices, { color, weight: 2.5, dashArray: "6,5" }).addTo(drawPreviewGroup);
-    }
-    if (drawVertices.length >= 3) {
-      L.polygon(drawVertices, { color, weight: 2.5, fillColor: color, fillOpacity: 0.25 }).addTo(drawPreviewGroup);
-    }
-
-    const statsEl = document.getElementById("res-draw-stats");
-    if (statsEl) {
-      if (drawVertices.length < 3) {
-        statsEl.textContent = `${drawVertices.length} vértice(s) — toque no mapa para marcar ao menos 3 pontos`;
-      } else {
-        const area = computeSphericalPolygonAreaM2(drawVertices);
-        const perim = computePolygonPerimeterM(drawVertices);
-        statsEl.textContent = `${drawVertices.length} vértices • Área: ${formatAreaText(area)} • Perímetro: ${formatPerimeterText(perim)}`;
-      }
-    }
-  }
-
-  function finishPolygonDrawing() {
-    if (drawVertices.length < 3) {
-      if (typeof showToast === "function") showToast("Marque pelo menos 3 pontos no mapa para fechar o polígono.", true, 2600);
-      return;
-    }
-
-    const name = (document.getElementById("input-poly-name")?.value || "").trim() || `Polígono ${resLayerSeq}`;
-    const color = document.getElementById("input-poly-color")?.value || "#e67e22";
-    const areaM2 = computeSphericalPolygonAreaM2(drawVertices);
-    const perimeterM = computePolygonPerimeterM(drawVertices);
-
-    const ringLngLat = drawVertices.map(([lat, lng]) => [lng, lat]);
-    ringLngLat.push(ringLngLat[0]);
-
-    const geojson = {
-      type: "FeatureCollection",
-      features: [
-        {
-          type: "Feature",
-          properties: {
-            nome: name,
-            autor: researcherSession?.nome || "Pesquisador",
-            area_m2: Math.round(areaM2),
-            perimetro_m: Math.round(perimeterM),
-            criado_em: new Date().toISOString()
-          },
-          geometry: {
-            type: "Polygon",
-            coordinates: [ringLngLat]
-          }
-        }
-      ]
-    };
-
-    cancelPolygonDrawing();
-    addResearcherLayer({ name, sourceType: "Polígono", geojson, color, opacity: 0.3, areaM2, perimeterM });
-    logResearcherAction("POLIGONO", name, `${formatAreaText(areaM2)} • ${formatPerimeterText(perimeterM)}`);
-    if (typeof showToast === "function") showToast(`Polígono "${name}" criado (${formatAreaText(areaM2)})!`, false, 2800);
-  }
-
   function computeSphericalPolygonAreaM2(latLngs) {
     const R = 6378137;
     const rad = Math.PI / 180;
@@ -748,12 +1264,18 @@
     return Math.abs((total * R * R) / 2);
   }
 
-  function computePolygonPerimeterM(latLngs) {
+  function computePolylineLengthM(latLngs) {
     let total = 0;
-    for (let i = 0; i < latLngs.length; i++) {
-      const a = L.latLng(latLngs[i][0], latLngs[i][1]);
-      const b = L.latLng(latLngs[(i + 1) % latLngs.length][0], latLngs[(i + 1) % latLngs.length][1]);
-      total += a.distanceTo(b);
+    for (let i = 0; i < latLngs.length - 1; i++) {
+      total += L.latLng(latLngs[i][0], latLngs[i][1]).distanceTo(L.latLng(latLngs[i + 1][0], latLngs[i + 1][1]));
+    }
+    return total;
+  }
+
+  function computePolygonPerimeterM(latLngs) {
+    let total = computePolylineLengthM(latLngs);
+    if (latLngs.length >= 2) {
+      total += L.latLng(latLngs[latLngs.length - 1][0], latLngs[latLngs.length - 1][1]).distanceTo(L.latLng(latLngs[0][0], latLngs[0][1]));
     }
     return total;
   }
@@ -771,15 +1293,12 @@
     return Math.round(m).toLocaleString("pt-BR") + " m";
   }
 
-  // ============================================================================
-  // 5. EXPORTAÇÃO DE MAPAS (JPEG, PNG HD, PDF, GEOJSON E KML)
-  // ============================================================================
   async function renderCartographicCanvas() {
     if (!resMap) throw new Error("Mapa não inicializado.");
     const mapSize = resMap.getSize();
     const headerH = 74;
     const footerH = 44;
-    const W = Math.max(900, Math.min(1600, mapSize.x * 2));
+    const W = Math.max(960, Math.min(1600, mapSize.x * 2));
     const mapH = Math.round((W * mapSize.y) / Math.max(1, mapSize.x));
     const H = headerH + mapH + footerH;
     const scaleX = W / Math.max(1, mapSize.x);
@@ -790,11 +1309,9 @@
     canvas.height = H;
     const ctx = canvas.getContext("2d");
 
-    // Fundo
     ctx.fillStyle = "#0f172a";
     ctx.fillRect(0, 0, W, H);
 
-    // 1. Desenha tiles visíveis do mapa (recorte na área do mapa)
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, headerH, W, mapH);
@@ -804,29 +1321,19 @@
 
     const tileImgs = Array.from(document.querySelectorAll("#researcher-map .leaflet-tile-loaded"));
     const mapRect = document.getElementById("researcher-map").getBoundingClientRect();
-
     for (const img of tileImgs) {
       try {
         const r = img.getBoundingClientRect();
-        const dx = (r.left - mapRect.left) * scaleX;
-        const dy = headerH + (r.top - mapRect.top) * scaleY;
-        const dw = r.width * scaleX;
-        const dh = r.height * scaleY;
-        ctx.drawImage(img, dx, dy, dw, dh);
+        ctx.drawImage(img, (r.left - mapRect.left) * scaleX, headerH + (r.top - mapRect.top) * scaleY, r.width * scaleX, r.height * scaleY);
       } catch (_) {}
     }
 
-    // 2. Desenha pontos da comunidade ativa (se ativado)
-    if (resShowCommPoints && typeof allPoints !== "undefined" && Array.isArray(allPoints)) {
-      allPoints.forEach((p) => {
-        const lat = parseFloat(p.latitude);
-        const lng = parseFloat(p.longitude);
-        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
-        const pt = resMap.latLngToContainerPoint([lat, lng]);
-        const cx = pt.x * scaleX;
-        const cy = headerH + pt.y * scaleY;
+    // Pontos da comunidade
+    if (resShowCommPoints) {
+      getCommunityPointsValid().forEach((p) => {
+        const pt = resMap.latLngToContainerPoint([parseFloat(p.latitude), parseFloat(p.longitude)]);
         ctx.beginPath();
-        ctx.arc(cx, cy, 5.5, 0, Math.PI * 2);
+        ctx.arc(pt.x * scaleX, headerH + pt.y * scaleY, 5.5, 0, Math.PI * 2);
         ctx.fillStyle = "#e67e22";
         ctx.fill();
         ctx.lineWidth = 2;
@@ -835,16 +1342,14 @@
       });
     }
 
-    // 3. Desenha todas as camadas visíveis do pesquisador (Shapefile, KML, GeoJSON, Polígonos)
+    // Camadas vetoriais do pesquisador
     const activeLayers = resLayers.filter((l) => l.visible);
-    activeLayers.forEach((l) => {
-      drawGeoJsonOnCanvas(ctx, l.geojson, l.color, l.opacity, headerH, scaleX, scaleY);
-    });
+    activeLayers.forEach((l) => drawGeoJsonOnCanvas(ctx, l.geojson, l.color, l.opacity, headerH, scaleX, scaleY));
 
-    // 4. Seta Norte (canto superior direito do mapa)
+    // Seta Norte
     const nx = W - 46;
     const ny = headerH + 46;
-    ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+    ctx.fillStyle = "rgba(15, 23, 42, 0.82)";
     ctx.beginPath();
     ctx.arc(nx, ny, 24, 0, Math.PI * 2);
     ctx.fill();
@@ -860,36 +1365,50 @@
     ctx.textAlign = "center";
     ctx.fillText("N", nx, ny + 17);
 
-    // 5. Legenda compacta no canto inferior esquerdo do mapa
+    // Barra de Escala Gráfica aproximada (canto inferior direito do mapa)
+    const centerLat = resMap.getCenter().lat;
+    const metersPerPx = (156543.03392 * Math.cos((centerLat * Math.PI) / 180)) / Math.pow(2, resMap.getZoom());
+    const targetM = metersPerPx * 110 >= 1000 ? 1000 : metersPerPx * 110 >= 500 ? 500 : metersPerPx * 110 >= 200 ? 200 : 100;
+    const barPx = Math.round((targetM / metersPerPx) * scaleX);
+    const sx = W - barPx - 24;
+    const sy = headerH + mapH - 28;
+    ctx.fillStyle = "rgba(255,255,255,0.9)";
+    ctx.fillRect(sx - 8, sy - 18, barPx + 16, 30);
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(sx, sy, barPx, 5);
+    ctx.font = "bold 11px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(targetM >= 1000 ? `${targetM / 1000} km` : `${targetM} m`, sx + barPx / 2, sy - 4);
+
+    // Legenda
     if (activeLayers.length > 0) {
-      const legW = 280;
-      const legH = 28 + Math.min(6, activeLayers.length) * 22;
+      const legW = 290;
+      const legH = 28 + Math.min(7, activeLayers.length) * 22;
       const lx = 18;
       const ly = headerH + mapH - legH - 18;
-      ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+      ctx.fillStyle = "rgba(255, 255, 255, 0.93)";
       ctx.fillRect(lx, ly, legW, legH);
-      ctx.strokeStyle = "rgba(15, 23, 42, 0.2)";
+      ctx.strokeStyle = "rgba(15, 23, 42, 0.25)";
       ctx.lineWidth = 1;
       ctx.strokeRect(lx, ly, legW, legH);
       ctx.fillStyle = "#0f172a";
       ctx.font = "bold 12px sans-serif";
       ctx.textAlign = "left";
-      ctx.fillText("CAMADAS SOBREPOSTAS", lx + 12, ly + 18);
+      ctx.fillText("LEGENDA — CAMADAS GIS", lx + 12, ly + 18);
 
-      activeLayers.slice(0, 6).forEach((l, idx) => {
+      activeLayers.slice(0, 7).forEach((l, idx) => {
         const ry = ly + 36 + idx * 22;
         ctx.fillStyle = l.color;
         ctx.fillRect(lx + 12, ry - 10, 12, 12);
         ctx.fillStyle = "#1e293b";
         ctx.font = "12px sans-serif";
-        const suffix = l.areaM2 !== null ? ` (${formatAreaText(l.areaM2)})` : "";
-        ctx.fillText((l.name + suffix).slice(0, 34), lx + 30, ry);
+        const suffix = l.areaM2 !== null ? ` (${formatAreaText(l.areaM2)})` : l.perimeterM !== null ? ` (${formatPerimeterText(l.perimeterM)})` : "";
+        ctx.fillText((l.name + suffix).slice(0, 35), lx + 30, ry);
       });
     }
 
     ctx.restore();
 
-    // 6. Cabeçalho cartográfico
     const mapTitle =
       (document.getElementById("input-export-title")?.value || "").trim() ||
       "Mapa Temático — RedeRisco (GEOTEC / UFPE)";
@@ -904,20 +1423,20 @@
     ctx.fillStyle = "#94a3b8";
     ctx.font = "13px sans-serif";
     ctx.fillText(
-      `Elaboração: ${researcherSession?.nome || "Pesquisador"} (${researcherSession?.cargo || "GEOTEC"}) • ${new Date().toLocaleString("pt-BR")}`,
+      `Pesquisador: ${researcherSession?.nome || "Pesquisador"} (${researcherSession?.cargo || "GEOTEC"}) • ${new Date().toLocaleString("pt-BR")}`,
       22,
       56
     );
 
-    // 7. Rodapé cartográfico
     const center = resMap.getCenter();
+    const utmC = latLngToUtm25S(center.lat, center.lng);
     ctx.fillStyle = "#0f172a";
     ctx.fillRect(0, H - footerH, W, footerH);
     ctx.fillStyle = "#cbd5e1";
     ctx.font = "12px sans-serif";
     ctx.textAlign = "left";
     ctx.fillText(
-      `SRC: WGS 84 (EPSG:4326) • Centro: ${center.lat.toFixed(5)}, ${center.lng.toFixed(5)} • Zoom ${resMap.getZoom()}`,
+      `SIRGAS 2000 / WGS84 • Centro: ${center.lat.toFixed(5)}, ${center.lng.toFixed(5)} • UTM 25S: ${utmC.e}E ${utmC.n}N`,
       22,
       H - 17
     );
@@ -934,7 +1453,6 @@
       const p = resMap.latLngToContainerPoint([lat, lng]);
       return [p.x * scaleX, offsetY + p.y * scaleY];
     };
-
     const drawRing = (ring, closeAndFill) => {
       if (!ring || ring.length < 2) return;
       ctx.beginPath();
@@ -955,22 +1473,17 @@
       ctx.strokeStyle = color;
       ctx.stroke();
     };
-
     (fc.features || []).forEach((f) => {
       const g = f.geometry;
       if (!g) return;
-      if (g.type === "Polygon") {
-        drawRing(g.coordinates[0], true);
-      } else if (g.type === "MultiPolygon") {
-        g.coordinates.forEach((poly) => drawRing(poly[0], true));
-      } else if (g.type === "LineString") {
-        drawRing(g.coordinates, false);
-      } else if (g.type === "MultiLineString") {
-        g.coordinates.forEach((line) => drawRing(line, false));
-      } else if (g.type === "Point") {
+      if (g.type === "Polygon") drawRing(g.coordinates[0], true);
+      else if (g.type === "MultiPolygon") g.coordinates.forEach((poly) => drawRing(poly[0], true));
+      else if (g.type === "LineString") drawRing(g.coordinates, false);
+      else if (g.type === "MultiLineString") g.coordinates.forEach((line) => drawRing(line, false));
+      else if (g.type === "Point") {
         const [x, y] = project(g.coordinates);
         ctx.beginPath();
-        ctx.arc(x, y, 6, 0, Math.PI * 2);
+        ctx.arc(x, y, 6.5, 0, Math.PI * 2);
         ctx.fillStyle = color;
         ctx.fill();
         ctx.lineWidth = 2;
@@ -982,19 +1495,18 @@
 
   async function exportMapImage(mimeType, ext) {
     try {
-      if (typeof showToast === "function") showToast(`Gerando mapa em ${ext.toUpperCase()}...`, false, 2000);
+      showToastSafe(`Gerando mapa em ${ext.toUpperCase()}...`, false);
       const canvas = await renderCartographicCanvas();
-      const dataUrl = canvas.toDataURL(mimeType, 0.93);
       const a = document.createElement("a");
-      a.href = dataUrl;
+      a.href = canvas.toDataURL(mimeType, 0.93);
       a.download = `rederisco-mapa-${new Date().toISOString().slice(0, 10)}.${ext}`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       logResearcherAction("EXPORTACAO", ext.toUpperCase(), `${resLayers.filter((l) => l.visible).length} camada(s)`);
-      if (typeof showToast === "function") showToast(`Mapa ${ext.toUpperCase()} exportado com sucesso!`, false, 2800);
+      showToastSafe(`Mapa ${ext.toUpperCase()} exportado!`, false);
     } catch (err) {
-      if (typeof showToast === "function") showToast("Falha ao exportar imagem: " + err.message, true, 3600);
+      showToastSafe("Falha ao exportar imagem: " + err.message, true);
     }
   }
 
@@ -1002,10 +1514,7 @@
     try {
       const canvas = await renderCartographicCanvas();
       const imgData = canvas.toDataURL("image/png");
-      const title =
-        (document.getElementById("input-export-title")?.value || "").trim() ||
-        "Mapa Temático — RedeRisco";
-
+      const title = (document.getElementById("input-export-title")?.value || "").trim() || "Mapa Temático — RedeRisco";
       const rowsHtml = resLayers
         .filter((l) => l.visible)
         .map(
@@ -1017,22 +1526,22 @@
         .join("");
 
       const win = window.open("", "_blank");
-      if (!win) {
-        if (typeof showToast === "function") showToast("Libere pop-ups no navegador para salvar em PDF.", true, 3600);
-        return;
-      }
+      if (!win) return showToastSafe("Libere pop-ups no navegador para salvar em PDF.", true);
       win.document.write(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"/><title>${escapeHtmlLocal(title)}</title>
         <style>body{font-family:Segoe UI,Arial,sans-serif;margin:20px;color:#0f172a}img{width:100%;border-radius:8px;border:1px solid #cbd5e1}
-        table{width:100%;border-collapse:collapse;margin-top:14px;font-size:12px}th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left}th{background:#f1f5f9}</style>
+        table{width:100%;border-collapse:collapse;margin-top:14px;font-size:12px}th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left}th{background:#f1f5f9}
+        .an{margin-top:12px;padding:10px;border-radius:8px;background:#f8fafc;border:1px solid #cbd5e1;font-size:12px}</style>
         </head><body><img src="${imgData}" alt="Mapa RedeRisco"/>${
+          lastAnalysisSummaryHtml ? `<div class="an"><strong>Análise Espacial:</strong><br/>${lastAnalysisSummaryHtml}</div>` : ""
+        }${
           rowsHtml
-            ? `<h3>Camadas e Polígonos</h3><table><thead><tr><th>Camada</th><th>Tipo</th><th>Área / Feições</th><th>Perímetro</th></tr></thead><tbody>${rowsHtml}</tbody></table>`
+            ? `<h3>Camadas e Geometrias</h3><table><thead><tr><th>Camada</th><th>Tipo</th><th>Área / Feições</th><th>Perímetro / Extensão</th></tr></thead><tbody>${rowsHtml}</tbody></table>`
             : ""
         }<script>window.onload=function(){window.print();};</script></body></html>`);
       win.document.close();
       logResearcherAction("EXPORTACAO", "PDF", title);
     } catch (err) {
-      if (typeof showToast === "function") showToast("Erro ao preparar PDF: " + err.message, true, 3600);
+      showToastSafe("Erro ao preparar PDF: " + err.message, true);
     }
   }
 
@@ -1050,32 +1559,23 @@
         });
       });
 
-    if (!features.length) {
-      if (typeof showToast === "function") showToast("Adicione ou desenhe ao menos uma camada antes de exportar.", true, 2800);
-      return;
-    }
-
-    const fc = { type: "FeatureCollection", name: "rederisco_pesquisador", features };
+    if (!features.length) return showToastSafe("Adicione ou desenhe ao menos uma camada antes de exportar.", true);
     downloadTextFile(
-      JSON.stringify(fc, null, 2),
+      JSON.stringify({ type: "FeatureCollection", name: "rederisco_pesquisador", features }, null, 2),
       `rederisco-pesquisador-${new Date().toISOString().slice(0, 10)}.geojson`,
       "application/geo+json;charset=utf-8"
     );
     logResearcherAction("EXPORTACAO", "GeoJSON", `${features.length} feição(ões)`);
-    if (typeof showToast === "function") showToast(`GeoJSON exportado (${features.length} feições)!`, false, 2600);
+    showToastSafe(`GeoJSON exportado (${features.length} feições)!`, false);
   }
 
   function exportCombinedKML() {
     const active = resLayers.filter((l) => l.visible);
-    if (!active.length) {
-      if (typeof showToast === "function") showToast("Adicione ou desenhe ao menos uma camada antes de exportar.", true, 2800);
-      return;
-    }
+    if (!active.length) return showToastSafe("Adicione ou desenhe ao menos uma camada antes de exportar.", true);
 
     const hexToKmlColor = (hex, alphaHex = "ff") => {
       const h = String(hex || "#e67e22").replace("#", "");
-      if (h.length !== 6) return alphaHex + "227ee6";
-      return alphaHex + h.slice(4, 6) + h.slice(2, 4) + h.slice(0, 2);
+      return h.length === 6 ? alphaHex + h.slice(4, 6) + h.slice(2, 4) + h.slice(0, 2) : alphaHex + "227ee6";
     };
 
     const placemarks = [];
@@ -1085,14 +1585,12 @@
       (l.geojson.features || []).forEach((f, idx) => {
         const g = f.geometry;
         if (!g) return;
-        const pName = escapeXml(f.properties?.nome || f.properties?.name || `${l.name} ${idx + 1}`);
+        const pName = escapeHtmlLocal(f.properties?.nome || f.properties?.name || `${l.name} ${idx + 1}`);
         let geomXml = "";
         if (g.type === "Polygon" && g.coordinates?.[0]) {
-          const coords = g.coordinates[0].map((c) => `${c[0]},${c[1]},0`).join(" ");
-          geomXml = `<Polygon><outerBoundaryIs><LinearRing><coordinates>${coords}</coordinates></LinearRing></outerBoundaryIs></Polygon>`;
+          geomXml = `<Polygon><outerBoundaryIs><LinearRing><coordinates>${g.coordinates[0].map((c) => `${c[0]},${c[1]},0`).join(" ")}</coordinates></LinearRing></outerBoundaryIs></Polygon>`;
         } else if (g.type === "LineString" && g.coordinates) {
-          const coords = g.coordinates.map((c) => `${c[0]},${c[1]},0`).join(" ");
-          geomXml = `<LineString><coordinates>${coords}</coordinates></LineString>`;
+          geomXml = `<LineString><coordinates>${g.coordinates.map((c) => `${c[0]},${c[1]},0`).join(" ")}</coordinates></LineString>`;
         } else if (g.type === "Point" && g.coordinates) {
           geomXml = `<Point><coordinates>${g.coordinates[0]},${g.coordinates[1]},0</coordinates></Point>`;
         }
@@ -1104,19 +1602,13 @@
       });
     });
 
-    const kml =
-      `<?xml version="1.0" encoding="UTF-8"?>\n` +
-      `<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>RedeRisco Pesquisador</name>\n` +
-      placemarks.join("\n") +
-      `\n</Document></kml>`;
-
     downloadTextFile(
-      kml,
+      `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>RedeRisco Pesquisador</name>\n${placemarks.join("\n")}\n</Document></kml>`,
       `rederisco-pesquisador-${new Date().toISOString().slice(0, 10)}.kml`,
       "application/vnd.google-earth.kml+xml;charset=utf-8"
     );
     logResearcherAction("EXPORTACAO", "KML", `${placemarks.length} feição(ões)`);
-    if (typeof showToast === "function") showToast(`KML exportado (${placemarks.length} feições)!`, false, 2600);
+    showToastSafe(`KML exportado (${placemarks.length} feições)!`, false);
   }
 
   function downloadTextFile(content, filename, mimeType) {
@@ -1131,6 +1623,10 @@
     URL.revokeObjectURL(url);
   }
 
+  function showToastSafe(msg, isError) {
+    if (typeof showToast === "function") showToast(msg, Boolean(isError), isError ? 3600 : 2600);
+  }
+
   function escapeHtmlLocal(str) {
     return String(str === undefined || str === null ? "" : str)
       .replace(/&/g, "&amp;")
@@ -1138,9 +1634,5 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
-  }
-
-  function escapeXml(str) {
-    return escapeHtmlLocal(str);
   }
 })();
