@@ -1,0 +1,1320 @@
+// ============================================================================
+// CONFIGURAÇÃO DO BACKEND (Google Apps Script -> Google Sheets + Google Drive)
+// Substitua pela URL da implantação do seu Web App do Google Apps Script.
+// Enquanto não configurada, o app carrega automaticamente os datasets locais
+// por comunidade (www/data/jardim-uchoa.json e www/data/nova-descoberta.json).
+// ============================================================================
+const APPS_SCRIPT_URL = "COLE_AQUI_A_URL_DO_SEU_GOOGLE_APPS_SCRIPT";
+
+const HIGH_ACTIVITY_THRESHOLD_24H = 5;
+const WELCOME_SESSION_KEY = "rederisco_welcome_seen";
+
+// Configuração Multi-Comunidade
+const COMMUNITIES = {
+  "jardim-uchoa": {
+    id: "jardim-uchoa",
+    name: "Jardim Uchôa - Recife",
+    center: [-8.088, -34.938],
+    zoom: 15,
+    datasetUrl: "data/jardim-uchoa.json",
+    kmlUrl: "data/jardim-uchoa.kml",
+    kmlOptional: true
+  },
+  "nova-descoberta": {
+    id: "nova-descoberta",
+    name: "Nova Descoberta - Recife",
+    center: [-8.000, -34.925],
+    zoom: 15,
+    datasetUrl: "data/nova-descoberta.json",
+    kmlUrl: "data/nova-descoberta.kml",
+    kmlOptional: false
+  },
+  "dois-carneiros": {
+    id: "dois-carneiros",
+    name: "Dois Carneiros - Jaboatão",
+    center: [-8.114, -34.958],
+    zoom: 14,
+    datasetUrl: "data/dois-carneiros.json",
+    kmlUrl: "data/dois-carneiros.kml",
+    kmlOptional: true
+  }
+};
+
+// Estado da aplicação
+let activeCommunityId = "jardim-uchoa";
+let activeThemeId = window.FormatRules?.getDefaultThemeId("jardim-uchoa") || "tipo_observacao";
+let activeRuleFilter = "Todos";
+
+let map = null;
+let satelliteLayerGroup = null;
+let osmLayer = null;
+let activeBaseLayer = "satellite";
+let pointsLayerGroup = null;
+let boundaryLayer = null;
+let userLocationMarker = null;
+let allPoints = [];
+let currentPhotoDataUrl = "";
+let toastTimer = null;
+let activityBannerDismissed = false;
+let boundaryLoadToken = 0;
+
+// Estado do Modo Posicionar Pino
+let isPinModeActive = false;
+let draftPinMarker = null;
+let selectedPinCoords = null; // { lat, lng }
+
+// ============================================================================
+// INICIALIZAÇÃO
+// ============================================================================
+document.addEventListener("DOMContentLoaded", () => {
+  initWelcomeModal();
+  initNavigation();
+  initMap();
+  initMapControls();
+  initThemeSelectorsAndLegend();
+  initActivityBanner();
+  initPinPlacementMode();
+  initRegisterModal();
+
+  // Ativa a comunidade inicial (Jardim Uchôa - Recife)
+  activateCommunity(activeCommunityId, { silentToast: true });
+});
+
+function isAppsScriptConfigured() {
+  return (
+    typeof APPS_SCRIPT_URL === "string" &&
+    APPS_SCRIPT_URL.startsWith("https://") &&
+    !APPS_SCRIPT_URL.includes("COLE_AQUI")
+  );
+}
+
+function getActiveCommunity() {
+  return COMMUNITIES[activeCommunityId] || COMMUNITIES["jardim-uchoa"];
+}
+
+// ============================================================================
+// POP-UP DE BOAS-VINDAS (exibido na primeira abertura da sessão)
+// ============================================================================
+function initWelcomeModal() {
+  const modal = document.getElementById("welcome-modal");
+  const closeBtn = document.getElementById("btn-welcome-close");
+  const startBtn = document.getElementById("btn-welcome-start");
+  if (!modal) return;
+
+  const alreadySeen = sessionStorage.getItem(WELCOME_SESSION_KEY) === "1";
+  if (!alreadySeen) {
+    modal.classList.remove("hidden");
+  }
+
+  const dismissWelcome = () => {
+    modal.classList.add("hidden");
+    try {
+      sessionStorage.setItem(WELCOME_SESSION_KEY, "1");
+    } catch (_) {
+      // Ignora se sessionStorage não estiver disponível
+    }
+  };
+
+  closeBtn.addEventListener("click", dismissWelcome);
+  startBtn.addEventListener("click", dismissWelcome);
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) dismissWelcome();
+  });
+}
+
+// ============================================================================
+// NAVEGAÇÃO MULTI-COMUNIDADE + BOTÕES SOBRE / VOLTAR NO CABEÇALHO
+// ============================================================================
+function showSobreView() {
+  if (isPinModeActive) {
+    exitPinMode();
+  }
+
+  document.getElementById("tab-mapa")?.classList.remove("active");
+  document.getElementById("tab-sobre")?.classList.add("active");
+
+  document.getElementById("header-title").textContent = "Sobre o RedeRisco";
+  document.getElementById("btn-open-sobre")?.classList.add("hidden");
+  document.getElementById("btn-refresh-points")?.classList.add("hidden");
+  document.getElementById("btn-back-to-map")?.classList.remove("hidden");
+
+  document.querySelectorAll(".nav-btn").forEach((b) => {
+    b.classList.remove("active");
+    b.setAttribute("aria-selected", "false");
+  });
+}
+
+function showMapView(communityId) {
+  const targetCommId = communityId || activeCommunityId;
+
+  document.getElementById("tab-sobre")?.classList.remove("active");
+  document.getElementById("tab-mapa")?.classList.add("active");
+
+  document.getElementById("btn-back-to-map")?.classList.add("hidden");
+  document.getElementById("btn-open-sobre")?.classList.remove("hidden");
+  document.getElementById("btn-refresh-points")?.classList.remove("hidden");
+
+  document.querySelectorAll(".nav-btn").forEach((b) => {
+    const isActive = b.dataset.community === targetCommId;
+    b.classList.toggle("active", isActive);
+    b.setAttribute("aria-selected", String(isActive));
+  });
+
+  if (targetCommId !== activeCommunityId) {
+    activateCommunity(targetCommId, { silentToast: true });
+  } else {
+    document.getElementById("header-title").textContent = getActiveCommunity().name;
+  }
+
+  if (map) {
+    setTimeout(() => map.invalidateSize(), 100);
+  }
+}
+
+function initNavigation() {
+  const navButtons = document.querySelectorAll(".nav-btn");
+  const openSobreBtn = document.getElementById("btn-open-sobre");
+  const backHeaderBtn = document.getElementById("btn-back-to-map");
+  const backCardBtn = document.getElementById("btn-sobre-back-card");
+
+  navButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const communityId = btn.dataset.community;
+      if (communityId) {
+        showMapView(communityId);
+      }
+    });
+  });
+
+  if (openSobreBtn) {
+    openSobreBtn.addEventListener("click", showSobreView);
+  }
+  if (backHeaderBtn) {
+    backHeaderBtn.addEventListener("click", () => showMapView(activeCommunityId));
+  }
+  if (backCardBtn) {
+    backCardBtn.addEventListener("click", () => showMapView(activeCommunityId));
+  }
+}
+
+function activateCommunity(communityId, { silentToast = true } = {}) {
+  const comm = COMMUNITIES[communityId] || COMMUNITIES["jardim-uchoa"];
+  activeCommunityId = comm.id;
+  activeThemeId = window.FormatRules.getDefaultThemeId(activeCommunityId);
+  activeRuleFilter = "Todos";
+  activityBannerDismissed = false;
+
+  // Atualiza cabeçalho com o nome da comunidade ativa
+  const headerTitle = document.getElementById("header-title");
+  if (headerTitle) {
+    headerTitle.textContent = comm.name;
+  }
+
+  // Fecha menu de filtros e modo pino ao trocar de comunidade
+  if (isPinModeActive) {
+    exitPinMode();
+  }
+  document.getElementById("layers-panel")?.classList.add("hidden");
+  document.getElementById("btn-toggle-layers-panel")?.setAttribute("aria-expanded", "false");
+
+  // Atualiza seletores de legenda, legenda compacta e chips de filtro
+  populateThemeSelectors();
+  renderLegendAndFilterPills();
+  updateFilterBadge();
+
+  // Centraliza o mapa na comunidade ativa
+  if (map) {
+    map.setView(comm.center, comm.zoom);
+  }
+
+  // Carrega apenas o contorno KML da comunidade ativa e o respectivo dataset
+  loadCommunityBoundary(comm);
+  loadRiskPoints({ silentIfUnconfigured: silentToast });
+}
+
+// ============================================================================
+// SELETOR DE LEGENDA TEMÁTICA, LEGENDA COMPACTA E CHIPS DE FILTRO
+// ============================================================================
+function initThemeSelectorsAndLegend() {
+  const legendEl = document.getElementById("map-legend");
+  const toggleBtn = document.getElementById("btn-toggle-legend");
+  const menuSelect = document.getElementById("theme-select-menu");
+  const legendSelect = document.getElementById("theme-select-legend");
+
+  if (toggleBtn && legendEl) {
+    toggleBtn.addEventListener("click", () => {
+      const isCollapsed = legendEl.classList.toggle("collapsed");
+      toggleBtn.setAttribute("aria-expanded", String(!isCollapsed));
+    });
+  }
+
+  const onThemeChange = (newThemeId) => {
+    if (!newThemeId || newThemeId === activeThemeId) return;
+    activeThemeId = newThemeId;
+    activeRuleFilter = "Todos";
+
+    if (menuSelect) menuSelect.value = activeThemeId;
+    if (legendSelect) legendSelect.value = activeThemeId;
+
+    renderLegendAndFilterPills();
+    updateFilterBadge();
+    renderRiskPoints();
+  };
+
+  if (menuSelect) {
+    menuSelect.addEventListener("change", () => onThemeChange(menuSelect.value));
+  }
+  if (legendSelect) {
+    legendSelect.addEventListener("change", () => onThemeChange(legendSelect.value));
+  }
+}
+
+function populateThemeSelectors() {
+  if (!window.FormatRules) return;
+  const themes = window.FormatRules.getThemesForCommunity(activeCommunityId);
+  const selects = [
+    document.getElementById("theme-select-menu"),
+    document.getElementById("theme-select-legend")
+  ];
+
+  selects.forEach((sel) => {
+    if (!sel) return;
+    sel.innerHTML = "";
+    themes.forEach((t) => {
+      const opt = document.createElement("option");
+      opt.value = t.id;
+      opt.textContent = t.label;
+      sel.appendChild(opt);
+    });
+    sel.value = activeThemeId;
+  });
+}
+
+function renderLegendAndFilterPills() {
+  if (!window.FormatRules) return;
+
+  const themeDef = window.FormatRules.getThemeDefinition(activeCommunityId, activeThemeId);
+  const items = window.FormatRules.getLegendItems(activeCommunityId, activeThemeId);
+
+  // Atualiza título e itens da legenda compacta no mapa
+  const titleEl = document.getElementById("legend-title");
+  if (titleEl) {
+    titleEl.textContent = themeDef.label;
+  }
+
+  const legendList = document.getElementById("legend-items");
+  if (legendList) {
+    legendList.innerHTML = "";
+    items.forEach((item) => {
+      const li = document.createElement("li");
+      li.className = "legend-item";
+      li.innerHTML =
+        `<span class="legend-swatch" style="background:${item.color}"></span>` +
+        `<span>${escapeHtml(item.label)}</span>`;
+      legendList.appendChild(li);
+    });
+  }
+
+  // Atualiza chips de filtro no painel "Legenda e Filtros"
+  const filtersContainer = document.getElementById("category-filters");
+  if (filtersContainer) {
+    filtersContainer.innerHTML = "";
+
+    const allBtn = document.createElement("button");
+    allBtn.type = "button";
+    allBtn.className = "filter-pill" + (activeRuleFilter === "Todos" ? " active" : "");
+    allBtn.dataset.ruleId = "Todos";
+    allBtn.textContent = "Todos";
+    filtersContainer.appendChild(allBtn);
+
+    items.forEach((item) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "filter-pill" + (activeRuleFilter === item.id ? " active" : "");
+      btn.dataset.ruleId = item.id;
+      btn.innerHTML =
+        `<span class="pill-dot" style="background:${item.color}"></span>` +
+        escapeHtml(item.label);
+      filtersContainer.appendChild(btn);
+    });
+  }
+}
+
+// ============================================================================
+// ALERTA DE ALTA ATIVIDADE NAS ÚLTIMAS 24 HORAS (>= 5 REGISTROS)
+// ============================================================================
+function initActivityBanner() {
+  const closeBtn = document.getElementById("btn-close-activity-banner");
+  const banner = document.getElementById("high-activity-banner");
+  if (!closeBtn || !banner) return;
+
+  closeBtn.addEventListener("click", () => {
+    activityBannerDismissed = true;
+    banner.classList.add("hidden");
+  });
+}
+
+function checkHighActivityAlert(points) {
+  const banner = document.getElementById("high-activity-banner");
+  const textEl = document.getElementById("high-activity-text");
+  if (!banner || !textEl) return;
+
+  const now = Date.now();
+  const window24hMs = 24 * 60 * 60 * 1000;
+
+  let countLast24h = 0;
+  (points || []).forEach((point) => {
+    if (!point || !point.data_hora) return;
+    const parsed = new Date(point.data_hora);
+    const ts = parsed.getTime();
+    if (!Number.isNaN(ts) && now - ts <= window24hMs && ts <= now + 5 * 60 * 1000) {
+      countLast24h += 1;
+    }
+  });
+
+  if (countLast24h >= HIGH_ACTIVITY_THRESHOLD_24H && !activityBannerDismissed) {
+    textEl.textContent = `Alta atividade: ${countLast24h} novos registros nas últimas 24h`;
+    banner.classList.remove("hidden");
+  } else {
+    banner.classList.add("hidden");
+  }
+}
+
+// ============================================================================
+// MAPA LEAFLET (SATÉLITE ESRI POR PADRÃO + OPENSTREETMAP)
+// ============================================================================
+function initMap() {
+  const initial = getActiveCommunity();
+  map = L.map("map", {
+    zoomControl: false,
+    attributionControl: true
+  }).setView(initial.center, initial.zoom);
+
+  const esriImagery = L.tileLayer(
+    "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    {
+      maxZoom: 19,
+      attribution: "Tiles &copy; Esri"
+    }
+  );
+
+  const esriTransportation = L.tileLayer(
+    "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}",
+    {
+      maxZoom: 19,
+      opacity: 0.85
+    }
+  );
+
+  const esriLabels = L.tileLayer(
+    "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+    {
+      maxZoom: 19
+    }
+  );
+
+  satelliteLayerGroup = L.layerGroup([esriImagery, esriTransportation, esriLabels]);
+
+  osmLayer = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+  });
+
+  satelliteLayerGroup.addTo(map);
+  activeBaseLayer = "satellite";
+
+  pointsLayerGroup = L.layerGroup().addTo(map);
+
+  map.on("click", (e) => {
+    if (!isPinModeActive) return;
+    placeOrMoveDraftPin(e.latlng);
+  });
+}
+
+function setBaseLayer(type) {
+  if (!map || type === activeBaseLayer) return;
+
+  const btnMap = document.getElementById("btn-layer-map");
+  const btnSat = document.getElementById("btn-layer-satellite");
+
+  if (type === "satellite") {
+    if (map.hasLayer(osmLayer)) map.removeLayer(osmLayer);
+    satelliteLayerGroup.addTo(map);
+    btnSat.classList.add("active");
+    btnMap.classList.remove("active");
+  } else {
+    if (map.hasLayer(satelliteLayerGroup)) map.removeLayer(satelliteLayerGroup);
+    osmLayer.addTo(map);
+    btnMap.classList.add("active");
+    btnSat.classList.remove("active");
+  }
+
+  activeBaseLayer = type;
+}
+
+function initMapControls() {
+  document.getElementById("btn-layer-map").addEventListener("click", () => setBaseLayer("map"));
+  document
+    .getElementById("btn-layer-satellite")
+    .addEventListener("click", () => setBaseLayer("satellite"));
+
+  document.getElementById("btn-refresh-points").addEventListener("click", () => {
+    loadRiskPoints({ silentIfUnconfigured: false });
+  });
+
+  const layersBtn = document.getElementById("btn-toggle-layers-panel");
+  const layersPanel = document.getElementById("layers-panel");
+
+  layersBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const isHidden = layersPanel.classList.toggle("hidden");
+    layersBtn.setAttribute("aria-expanded", String(!isHidden));
+  });
+
+  document.getElementById("btn-close-layers-panel").addEventListener("click", () => {
+    layersPanel.classList.add("hidden");
+    layersBtn.setAttribute("aria-expanded", "false");
+  });
+
+  document.addEventListener("click", (e) => {
+    if (
+      !layersPanel.classList.contains("hidden") &&
+      !layersPanel.contains(e.target) &&
+      !layersBtn.contains(e.target)
+    ) {
+      layersPanel.classList.add("hidden");
+      layersBtn.setAttribute("aria-expanded", "false");
+    }
+  });
+
+  // Filtros dinâmicos no painel "Legenda e Filtros"
+  document.getElementById("category-filters").addEventListener("click", (event) => {
+    const pill = event.target.closest(".filter-pill");
+    if (!pill) return;
+
+    activeRuleFilter = pill.dataset.ruleId || "Todos";
+    document.querySelectorAll("#category-filters .filter-pill").forEach((el) => {
+      el.classList.toggle("active", el === pill);
+    });
+    updateFilterBadge();
+    renderRiskPoints();
+  });
+
+  // Centralizar no GPS atual
+  document.getElementById("btn-locate-me").addEventListener("click", async () => {
+    showToast("Localizando seu GPS...");
+    try {
+      const coords = await getCurrentPosition();
+      const latLng = [coords.latitude, coords.longitude];
+
+      if (userLocationMarker) {
+        userLocationMarker.setLatLng(latLng);
+      } else {
+        userLocationMarker = L.circleMarker(latLng, {
+          radius: 8,
+          fillColor: "#1a73e8",
+          color: "#ffffff",
+          weight: 3,
+          fillOpacity: 1
+        })
+          .bindPopup("Sua localização atual")
+          .addTo(map);
+      }
+
+      map.setView(latLng, 16);
+
+      if (isPinModeActive) {
+        placeOrMoveDraftPin(L.latLng(coords.latitude, coords.longitude));
+      }
+
+      showToast("GPS atualizado!", false, 1800);
+    } catch (err) {
+      showToast("Não foi possível obter o GPS: " + err.message, true, 3200);
+    }
+  });
+}
+
+function updateFilterBadge() {
+  const badge = document.getElementById("filter-active-badge");
+  if (!badge) return;
+  const hasActive = activeRuleFilter !== "Todos";
+  badge.classList.toggle("hidden", !hasActive);
+}
+
+function showToast(message, isError = false, durationMs = 2600) {
+  const el = document.getElementById("map-toast");
+  if (!el) return;
+
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+
+  el.textContent = message;
+  el.classList.remove("hidden", "error");
+  if (isError) el.classList.add("error");
+
+  if (durationMs > 0) {
+    toastTimer = setTimeout(() => {
+      el.classList.add("hidden");
+    }, durationMs);
+  }
+}
+
+// ============================================================================
+// PINOS ESTILO GOTA CONECTADOS AO MOTOR DE FORMAT RULES (www/formatRules.js)
+// ============================================================================
+function getPinIconForRule(rule, isDraft = false) {
+  const width = isDraft ? 42 : 34;
+  const height = isDraft ? 54 : 44;
+  const html = window.FormatRules.createTeardropPinHtml(rule, isDraft);
+
+  return L.divIcon({
+    className: "teardrop-pin-wrapper",
+    html: html,
+    iconSize: [width, height],
+    iconAnchor: [width / 2, height - 2],
+    popupAnchor: [0, -(height - 6)]
+  });
+}
+
+function getDraftPinIcon() {
+  const plusPath =
+    '<line x1="12" y1="8.2" x2="12" y2="15.8" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/><line x1="8.2" y1="12" x2="15.8" y2="12" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>';
+  return getPinIconForRule({ color: "#e67e22", iconPath: plusPath }, true);
+}
+
+// ============================================================================
+// FERRAMENTA DE MARCAR PONTO COM PINO DIRETO NO MAPA
+// ============================================================================
+function initPinPlacementMode() {
+  const fabBtn = document.getElementById("btn-start-pin-mode");
+  const cancelBtn = document.getElementById("btn-pin-cancel");
+  const confirmBtn = document.getElementById("btn-pin-confirm");
+
+  fabBtn.addEventListener("click", () => {
+    enterPinMode();
+  });
+
+  cancelBtn.addEventListener("click", () => {
+    exitPinMode();
+  });
+
+  confirmBtn.addEventListener("click", () => {
+    if (!draftPinMarker) return;
+    const pos = draftPinMarker.getLatLng();
+    selectedPinCoords = { lat: pos.lat, lng: pos.lng };
+    exitPinMode();
+    openRegisterModal(selectedPinCoords);
+  });
+}
+
+function enterPinMode() {
+  if (!map) return;
+  isPinModeActive = true;
+
+  document.getElementById("layers-panel").classList.add("hidden");
+  document.getElementById("btn-toggle-layers-panel").setAttribute("aria-expanded", "false");
+
+  document.getElementById("btn-start-pin-mode").classList.add("hidden");
+  document.getElementById("map-legend").classList.add("hidden");
+  document.getElementById("btn-locate-me").style.bottom = "116px";
+  document.getElementById("pin-mode-bar").classList.remove("hidden");
+
+  placeOrMoveDraftPin(map.getCenter());
+}
+
+function placeOrMoveDraftPin(latlng) {
+  if (draftPinMarker) {
+    draftPinMarker.setLatLng(latlng);
+  } else {
+    draftPinMarker = L.marker(latlng, {
+      icon: getDraftPinIcon(),
+      draggable: true,
+      zIndexOffset: 1000
+    }).addTo(map);
+  }
+}
+
+function exitPinMode() {
+  isPinModeActive = false;
+
+  if (draftPinMarker && map) {
+    map.removeLayer(draftPinMarker);
+    draftPinMarker = null;
+  }
+
+  document.getElementById("pin-mode-bar").classList.add("hidden");
+  document.getElementById("btn-start-pin-mode").classList.remove("hidden");
+  document.getElementById("map-legend").classList.remove("hidden");
+  document.getElementById("btn-locate-me").style.bottom = "";
+}
+
+// ============================================================================
+// CARREGAMENTO DOS PONTOS POR COMUNIDADE
+// ============================================================================
+async function loadRiskPoints({ silentIfUnconfigured = false } = {}) {
+  const refreshBtn = document.getElementById("btn-refresh-points");
+  const comm = getActiveCommunity();
+  refreshBtn.classList.add("spinning");
+
+  try {
+    let url = APPS_SCRIPT_URL;
+    let isLocalMode = false;
+
+    if (!isAppsScriptConfigured()) {
+      url = comm.datasetUrl;
+      isLocalMode = true;
+    }
+
+    const response = await fetch(url, {
+      method: "GET",
+      cache: "no-store"
+    });
+
+    if (!response.ok) {
+      throw new Error("HTTP " + response.status);
+    }
+
+    const payload = await response.json();
+    const list = Array.isArray(payload) ? payload : payload.data || payload.points || [];
+    allPoints = list;
+    renderRiskPoints();
+    checkHighActivityAlert(allPoints);
+
+    if (isLocalMode) {
+      const validCount = allPoints.filter(
+        (p) => Number.isFinite(parseFloat(p.latitude)) && Number.isFinite(parseFloat(p.longitude))
+      ).length;
+      if (!silentIfUnconfigured) {
+        showToast(`${comm.name}: ${validCount} de ${allPoints.length} pontos no mapa.`, false, 2200);
+      }
+    } else {
+      showToast(`${allPoints.length} ocorrência(s) carregada(s).`, false, 1800);
+    }
+  } catch (err) {
+    showToast("Falha ao carregar pontos: " + err.message, true, 3200);
+  } finally {
+    refreshBtn.classList.remove("spinning");
+  }
+}
+
+function renderRiskPoints() {
+  if (!pointsLayerGroup || !window.FormatRules) return;
+  pointsLayerGroup.clearLayers();
+
+  // Separa suavemente pinos que compartilham a mesma coordenada para que todos fiquem clicáveis
+  const coordBuckets = {};
+
+  allPoints.forEach((point) => {
+    const lat = parseFloat(point.latitude);
+    const lng = parseFloat(point.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+    const rule = window.FormatRules.resolveRule(point, activeCommunityId, activeThemeId);
+    if (activeRuleFilter !== "Todos" && rule.id !== activeRuleFilter) {
+      return;
+    }
+
+    const bucketKey = lat.toFixed(5) + "," + lng.toFixed(5);
+    const indexInBucket = coordBuckets[bucketKey] || 0;
+    coordBuckets[bucketKey] = indexInBucket + 1;
+
+    let displayLat = lat;
+    let displayLng = lng;
+    if (indexInBucket > 0) {
+      const ring = Math.floor((indexInBucket - 1) / 8) + 1;
+      const angle = ((indexInBucket - 1) * 2 * Math.PI) / 8;
+      const radiusDeg = 0.00013 * ring;
+      displayLat = lat + Math.sin(angle) * radiusDeg;
+      displayLng = lng + Math.cos(angle) * radiusDeg;
+    }
+
+    const marker = L.marker([displayLat, displayLng], {
+      icon: getPinIconForRule(rule, false)
+    });
+
+    marker.bindPopup(buildPointPopup(point, rule, lat, lng));
+    marker.addTo(pointsLayerGroup);
+  });
+}
+
+function formatGeoStatusBadge(status) {
+  const s = String(status || "").toUpperCase();
+  if (s === "VALIDADO_AUTO") {
+    return '<span class="popup-geo-badge popup-geo-valid">Validação Geo: Validado na Cerca</span>';
+  }
+  if (s === "VALIDADO_FALLBACK") {
+    return '<span class="popup-geo-badge popup-geo-fallback">Validação Geo: Validado por Logradouro</span>';
+  }
+  if (s === "VALIDADO_MAPA") {
+    return '<span class="popup-geo-badge popup-geo-valid">Validação Geo: Marcado no Mapa</span>';
+  }
+  if (s === "REVISAO_MANUAL") {
+    return '<span class="popup-geo-badge popup-geo-manual">Validação Geo: Revisão Manual</span>';
+  }
+  return "";
+}
+
+function normalizeDrivePhotoLinks(rawUrl, rawOriginalUrl) {
+  const url = String(rawUrl || "").trim();
+  const orig = String(rawOriginalUrl || url).trim();
+  if (!url) return null;
+
+  const idMatch =
+    url.match(/[?&]id=([a-zA-Z0-9_-]+)/) || url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+
+  if (idMatch && idMatch[1]) {
+    const fileId = idMatch[1];
+    return {
+      thumbUrl: `https://drive.google.com/thumbnail?id=${fileId}&sz=w600`,
+      fullUrl: orig && orig.startsWith("http")
+        ? orig
+        : `https://drive.google.com/file/d/${fileId}/view`
+    };
+  }
+
+  if (url.startsWith("http")) {
+    return { thumbUrl: url, fullUrl: orig || url };
+  }
+
+  return null;
+}
+
+function appendFieldHtml(label, value) {
+  const v = String(value || "").trim();
+  if (!v) return "";
+  return `<p class="popup-field"><strong>${escapeHtml(label)}:</strong> ${escapeHtml(v)}</p>`;
+}
+
+function buildPointPopup(point, rule, lat, lng) {
+  const dateStr = point.data_hora ? formatDateTime(point.data_hora) : "";
+
+  let html = '<div class="popup-card">';
+  html += `<span class="popup-badge" style="background:${rule.color}">${escapeHtml(rule.shortLabel || point.categoria || "Registro")}</span>`;
+
+  if (point.endereco) {
+    html += `<h4 class="popup-title">${escapeHtml(point.endereco)}</h4>`;
+  }
+  if (dateStr) {
+    html += `<div class="popup-date">${escapeHtml(dateStr)}</div>`;
+  }
+
+  if (activeCommunityId === "jardim-uchoa") {
+    // Exibe apenas os campos preenchidos de Jardim Uchôa
+    html += appendFieldHtml("Tipo", point.tipo_observacao);
+    html += appendFieldHtml("Problema principal", point.problema_principal);
+    html += appendFieldHtml("Grau de risco", point.grau_risco);
+    html += appendFieldHtml("Tempo para voltar ao normal", point.tempo_retorno);
+    html += appendFieldHtml("Espaço positivo / recurso", point.espaco_positivo);
+    html += appendFieldHtml("Como ajuda a comunidade", point.como_ajuda);
+    html += appendFieldHtml("Medida de proteção", point.medida_protecao);
+    html += appendFieldHtml("Demanda urgente", point.demanda_urgente);
+    html += appendFieldHtml("Descrição / Memória", point.descricao);
+    html += appendFieldHtml("Mais informações", point.mais_informacoes);
+  } else if (activeCommunityId === "dois-carneiros") {
+    // Exibe apenas os campos preenchidos de Dois Carneiros - Jaboatão
+    html += appendFieldHtml("Tipo de apontamento", point.tipo_apontamento);
+    html += appendFieldHtml("Apontamento específico", point.apontamento);
+    html += appendFieldHtml("Detalhes adicionais", point.descricao);
+  } else {
+    // Campos de Nova Descoberta / genéricos
+    html += appendFieldHtml("Altura da água", point.altura_agua);
+    html += appendFieldHtml("Tempo de subida", point.tempo_subida);
+    html += appendFieldHtml("Impacto", point.impacto);
+    html += appendFieldHtml("Frequência", point.frequencia);
+    if (!point.altura_agua && !point.tempo_subida && !point.impacto && !point.frequencia && point.descricao) {
+      html += `<p class="popup-desc">${escapeHtml(point.descricao)}</p>`;
+    }
+  }
+
+  if (point.geo_status) {
+    html += `<div>${formatGeoStatusBadge(point.geo_status)}</div>`;
+  }
+
+  html += `<div class="popup-date" style="margin-top:6px;">GPS: ${lat.toFixed(5)}, ${lng.toFixed(5)}</div>`;
+
+  const photo = normalizeDrivePhotoLinks(point.foto_url, point.foto_original_url);
+  if (photo) {
+    html += `<a href="${escapeHtml(photo.fullUrl)}" target="_blank" rel="noopener noreferrer" title="Abrir foto em tamanho real">`;
+    html += `<img class="popup-photo" src="${escapeHtml(photo.thumbUrl)}" alt="Foto do local" loading="lazy" />`;
+    html += "</a>";
+  }
+
+  html += "</div>";
+  return html;
+}
+
+// ============================================================================
+// CONTORNO KML POR COMUNIDADE (CARREGADO AUTOMATICAMENTE NO MAPA)
+// ============================================================================
+async function loadCommunityBoundary(comm) {
+  if (!map) return;
+  const token = ++boundaryLoadToken;
+
+  // Remove o contorno anterior imediatamente ao trocar de comunidade
+  if (boundaryLayer && map.hasLayer(boundaryLayer)) {
+    map.removeLayer(boundaryLayer);
+    boundaryLayer = null;
+  }
+
+  if (!comm || !comm.kmlUrl) return;
+
+  try {
+    const response = await fetch(comm.kmlUrl, { cache: "no-store" });
+    if (!response.ok) {
+      // Silencioso para KML opcional (ex.: jardim-uchoa.kml se ainda não adicionado)
+      return;
+    }
+
+    const kmlText = await response.text();
+    if (token !== boundaryLoadToken) return;
+
+    const xml = new DOMParser().parseFromString(kmlText, "text/xml");
+    if (xml.querySelector("parsererror")) {
+      return;
+    }
+
+    const geojson = kmlToGeoJSON(xml);
+    if (!geojson || !geojson.features || geojson.features.length === 0) {
+      return;
+    }
+
+    boundaryLayer = L.geoJSON(geojson, {
+      interactive: false,
+      style: () => ({
+        color: "#ff0000",
+        weight: 3,
+        opacity: 0.95,
+        fill: false
+      })
+    }).addTo(map);
+
+    try {
+      const bounds = boundaryLayer.getBounds();
+      if (bounds && bounds.isValid()) {
+        map.fitBounds(bounds, { padding: [36, 36], maxZoom: 16 });
+      }
+    } catch (_) {
+      // Mantém centro padrão da comunidade
+    }
+  } catch (_) {
+    // Falha silenciosa se KML opcional não existir
+  }
+}
+
+function kmlToGeoJSON(xmlDoc) {
+  const features = [];
+  const placemarks = xmlDoc.getElementsByTagName("Placemark");
+
+  for (let i = 0; i < placemarks.length; i++) {
+    const pm = placemarks[i];
+    const props = {};
+
+    const nameEl = pm.getElementsByTagName("name")[0];
+    if (nameEl && nameEl.textContent) props.name = nameEl.textContent.trim();
+
+    const descEl = pm.getElementsByTagName("description")[0];
+    if (descEl && descEl.textContent) props.description = descEl.textContent.trim();
+
+    const simpleDatas = pm.getElementsByTagName("SimpleData");
+    for (let j = 0; j < simpleDatas.length; j++) {
+      const sd = simpleDatas[j];
+      const key = sd.getAttribute("name");
+      if (key) props[key] = sd.textContent.trim();
+    }
+
+    const geometries = extractKmlGeometries(pm);
+    geometries.forEach((geometry) => {
+      features.push({
+        type: "Feature",
+        properties: props,
+        geometry
+      });
+    });
+  }
+
+  return {
+    type: "FeatureCollection",
+    features
+  };
+}
+
+function extractKmlGeometries(node) {
+  const results = [];
+
+  const points = node.getElementsByTagName("Point");
+  for (let i = 0; i < points.length; i++) {
+    const coords = parseKmlCoordinates(points[i]);
+    if (coords.length > 0) {
+      results.push({ type: "Point", coordinates: coords[0] });
+    }
+  }
+
+  const lines = node.getElementsByTagName("LineString");
+  for (let i = 0; i < lines.length; i++) {
+    const coords = parseKmlCoordinates(lines[i]);
+    if (coords.length > 1) {
+      results.push({ type: "LineString", coordinates: coords });
+    }
+  }
+
+  const polygons = node.getElementsByTagName("Polygon");
+  for (let i = 0; i < polygons.length; i++) {
+    const rings = [];
+    const outer = polygons[i].getElementsByTagName("outerBoundaryIs")[0];
+    if (outer) {
+      const outerCoords = parseKmlCoordinates(outer);
+      if (outerCoords.length >= 3) rings.push(outerCoords);
+    }
+    const inners = polygons[i].getElementsByTagName("innerBoundaryIs");
+    for (let j = 0; j < inners.length; j++) {
+      const innerCoords = parseKmlCoordinates(inners[j]);
+      if (innerCoords.length >= 3) rings.push(innerCoords);
+    }
+    if (rings.length > 0) {
+      results.push({ type: "Polygon", coordinates: rings });
+    }
+  }
+
+  return results;
+}
+
+function parseKmlCoordinates(parentNode) {
+  const coordNode = parentNode.getElementsByTagName("coordinates")[0];
+  if (!coordNode || !coordNode.textContent) return [];
+
+  return coordNode.textContent
+    .trim()
+    .split(/\s+/)
+    .map((tuple) => {
+      const parts = tuple.split(",").map(Number);
+      if (parts.length >= 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+        return [parts[0], parts[1]];
+      }
+      return null;
+    })
+    .filter(Boolean);
+}
+
+// ============================================================================
+// CAPTURA DE GPS (Capacitor Geolocation com fallback para navegador)
+// ============================================================================
+async function getCurrentPosition() {
+  const capGeo = window.Capacitor?.Plugins?.Geolocation;
+
+  if (capGeo) {
+    try {
+      const perms = await capGeo.checkPermissions();
+      if (perms.location !== "granted" && perms.coarseLocation !== "granted") {
+        await capGeo.requestPermissions();
+      }
+    } catch (_) {
+      // Ignora em ambientes web
+    }
+
+    const pos = await capGeo.getCurrentPosition({
+      enableHighAccuracy: true,
+      timeout: 15000,
+      maximumAge: 0
+    });
+
+    return {
+      latitude: pos.coords.latitude,
+      longitude: pos.coords.longitude,
+      accuracy: pos.coords.accuracy
+    };
+  }
+
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) {
+      reject(new Error("Geolocalização não suportada neste dispositivo."));
+      return;
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) =>
+        resolve({
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy: pos.coords.accuracy
+        }),
+      (err) => reject(new Error(err.message || "Permissão de GPS negada.")),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+    );
+  });
+}
+
+// ============================================================================
+// CÂMERA E GALERIA (Capacitor Camera com fallback para input file)
+// ============================================================================
+async function capturePhoto(source) {
+  const capCamera = window.Capacitor?.Plugins?.Camera;
+
+  if (capCamera) {
+    try {
+      const photo = await capCamera.getPhoto({
+        quality: 75,
+        allowEditing: false,
+        resultType: "dataUrl",
+        source: source === "CAMERA" ? "CAMERA" : "PHOTOS",
+        width: 1280
+      });
+
+      if (photo && photo.dataUrl) {
+        const compressed = await compressDataUrl(photo.dataUrl, 1280, 0.75);
+        setPhotoPreview(compressed);
+      }
+      return;
+    } catch (err) {
+      const msg = String(err?.message || err || "");
+      if (msg.toLowerCase().includes("cancel")) {
+        return;
+      }
+    }
+  }
+
+  const inputId = source === "CAMERA" ? "input-photo-camera" : "input-photo-gallery";
+  document.getElementById(inputId).click();
+}
+
+function handleFileInputPhoto(event) {
+  const file = event.target.files?.[0];
+  if (!file) return;
+
+  const reader = new FileReader();
+  reader.onload = async (e) => {
+    try {
+      const compressed = await compressDataUrl(e.target.result, 1280, 0.75);
+      setPhotoPreview(compressed);
+    } catch (_) {
+      setPhotoPreview(e.target.result);
+    }
+  };
+  reader.readAsDataURL(file);
+  event.target.value = "";
+}
+
+function compressDataUrl(dataUrl, maxDimension, quality) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      let width = img.width;
+      let height = img.height;
+
+      if (width > maxDimension || height > maxDimension) {
+        if (width > height) {
+          height = Math.round((height * maxDimension) / width);
+          width = maxDimension;
+        } else {
+          width = Math.round((width * maxDimension) / height);
+          height = maxDimension;
+        }
+      }
+
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0, width, height);
+      resolve(canvas.toDataURL("image/jpeg", quality));
+    };
+    img.onerror = reject;
+    img.src = dataUrl;
+  });
+}
+
+function setPhotoPreview(dataUrl) {
+  currentPhotoDataUrl = dataUrl;
+  const wrapper = document.getElementById("photo-preview-wrapper");
+  const img = document.getElementById("photo-preview-img");
+  img.src = dataUrl;
+  wrapper.classList.remove("hidden");
+}
+
+function clearPhotoPreview() {
+  currentPhotoDataUrl = "";
+  const wrapper = document.getElementById("photo-preview-wrapper");
+  const img = document.getElementById("photo-preview-img");
+  img.src = "";
+  wrapper.classList.add("hidden");
+}
+
+// ============================================================================
+// MODAL DE REGISTRO E ENVIO VIA FETCH
+// ============================================================================
+function openRegisterModal(coords) {
+  const modal = document.getElementById("register-modal");
+  const inputLat = document.getElementById("input-lat");
+  const inputLng = document.getElementById("input-lng");
+  const badge = document.getElementById("selected-location-badge");
+  const statusEl = document.getElementById("form-status");
+  const comm = getActiveCommunity();
+
+  inputLat.value = coords.lat.toFixed(6);
+  inputLng.value = coords.lng.toFixed(6);
+
+  const insideArea = window.GeoValidator?.isWithinBounds(coords.lat, coords.lng, activeCommunityId);
+  badge.textContent = insideArea
+    ? `${comm.name} (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})`
+    : `Fora da cerca de ${comm.name} (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})`;
+
+  statusEl.className = "form-status hidden";
+  statusEl.textContent = "";
+
+  modal.classList.remove("hidden");
+}
+
+function closeRegisterModal() {
+  document.getElementById("register-modal").classList.add("hidden");
+}
+
+function initRegisterModal() {
+  const modal = document.getElementById("register-modal");
+  const catSelect = document.getElementById("input-categoria");
+  const alturaGroup = document.getElementById("group-altura-agua");
+
+  document.getElementById("btn-close-modal").addEventListener("click", closeRegisterModal);
+  document.getElementById("btn-cancel-modal").addEventListener("click", closeRegisterModal);
+
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closeRegisterModal();
+  });
+
+  catSelect.addEventListener("change", () => {
+    const v = catSelect.value;
+    const isFlood = v === "Inundação" || v === "Alagamento";
+    alturaGroup.classList.toggle("hidden", !isFlood);
+    if (!isFlood) {
+      document.getElementById("input-altura-agua").value = "";
+    }
+  });
+
+  document.getElementById("btn-camera").addEventListener("click", () => capturePhoto("CAMERA"));
+  document.getElementById("btn-gallery").addEventListener("click", () => capturePhoto("PHOTOS"));
+  document.getElementById("input-photo-camera").addEventListener("change", handleFileInputPhoto);
+  document.getElementById("input-photo-gallery").addEventListener("change", handleFileInputPhoto);
+  document.getElementById("btn-remove-photo").addEventListener("click", clearPhotoPreview);
+
+  const form = document.getElementById("risk-form");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+
+    const latitude = parseFloat(document.getElementById("input-lat").value);
+    const longitude = parseFloat(document.getElementById("input-lng").value);
+    const categoria = catSelect.value.trim();
+    const alturaAgua = document.getElementById("input-altura-agua").value.trim();
+    const descricao = document.getElementById("input-descricao").value.trim();
+    const comm = getActiveCommunity();
+
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+      showFormStatus("Posicione o pino no mapa antes de registrar.", "error");
+      return;
+    }
+
+    if (window.GeoValidator && !window.GeoValidator.isWithinBounds(latitude, longitude, activeCommunityId)) {
+      showFormStatus(
+        `Ponto fora da cerca geográfica de ${comm.name}. Reposicione o pino dentro da comunidade.`,
+        "error"
+      );
+      return;
+    }
+
+    if (!categoria) {
+      showFormStatus("Selecione uma categoria.", "error");
+      return;
+    }
+
+    if (!descricao) {
+      showFormStatus("Informe uma descrição da ocorrência.", "error");
+      return;
+    }
+
+    if (!isAppsScriptConfigured()) {
+      showFormStatus(
+        "Configure a constante APPS_SCRIPT_URL no topo de www/app.js para enviar novos registros à planilha.",
+        "error"
+      );
+      return;
+    }
+
+    const submitBtn = document.getElementById("btn-submit");
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Enviando...";
+    showFormStatus("Enviando registro para a nuvem...", "info");
+
+    const payload = {
+      data_hora: new Date().toISOString(),
+      comunidade: comm.name,
+      categoria,
+      altura_agua: alturaAgua,
+      descricao,
+      latitude,
+      longitude,
+      precisao: null,
+      geo_status: "VALIDADO_MAPA",
+      foto_base64: currentPhotoDataUrl || "",
+      foto_nome: currentPhotoDataUrl ? `rederisco_${Date.now()}.jpg` : ""
+    };
+
+    try {
+      const response = await fetch(APPS_SCRIPT_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "text/plain;charset=utf-8"
+        },
+        body: JSON.stringify(payload)
+      });
+
+      if (!response.ok) {
+        throw new Error("Erro HTTP " + response.status);
+      }
+
+      const result = await response.json();
+      if (result.status === "error") {
+        throw new Error(result.message || "Erro no servidor.");
+      }
+
+      form.reset();
+      alturaGroup.classList.add("hidden");
+      clearPhotoPreview();
+      closeRegisterModal();
+      showToast("Ocorrência registrada com sucesso!", false, 2800);
+      loadRiskPoints({ silentIfUnconfigured: true });
+    } catch (err) {
+      showFormStatus("Falha ao enviar registro: " + err.message, "error");
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = "Enviar Registro";
+    }
+  });
+}
+
+function showFormStatus(message, type) {
+  const el = document.getElementById("form-status");
+  if (!el) return;
+  el.textContent = message;
+  el.className = "form-status " + type;
+}
+
+// ============================================================================
+// UTILITÁRIOS
+// ============================================================================
+function escapeHtml(text) {
+  return String(text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatDateTime(isoString) {
+  try {
+    const date = new Date(isoString);
+    if (Number.isNaN(date.getTime())) return isoString;
+    return date.toLocaleString("pt-BR");
+  } catch (_) {
+    return isoString;
+  }
+}
