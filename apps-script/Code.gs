@@ -1,9 +1,9 @@
 // ============================================================================
-// REDERISCO — GOOGLE APPS SCRIPT BACKEND | VERSÃO: v6.1.0 (29/12/2026)
-// Novidades v6.1.0: Aba AtlasLayers (camadas temáticas do Atlas Interativo),
-// aba Comunidades, formulário padronizado obrigatório e versão exposta na API.
+// REDERISCO — GOOGLE APPS SCRIPT BACKEND | VERSÃO: v6.2.0 (29/12/2026)
+// Novidades v6.2.0: Suporte a camadas RASTER (GeoTIFF classificado / PNG)
+// com armazenamento no Google Drive e metadados de legenda/classificação no Atlas.
 // ============================================================================
-const SCRIPT_VERSION = "6.1.0";
+const SCRIPT_VERSION = "6.2.0";
 
 const SHEET_NAME = "Ocorrencias";
 const CONFIRMATIONS_SHEET_NAME = "Confirmacoes";
@@ -12,6 +12,7 @@ const RESEARCHERS_SHEET_NAME = "Pesquisadores";
 const COMMUNITIES_SHEET_NAME = "Comunidades";
 const ATLAS_LAYERS_SHEET_NAME = "AtlasLayers";
 const BACKUP_FOLDER_NAME = "RedeRisco_Backups";
+const ATLAS_RASTER_FOLDER_NAME = "RedeRisco_Atlas_Rasters";
 
 const ATLAS_LAYERS_HEADERS = [
   "id",
@@ -24,7 +25,11 @@ const ATLAS_LAYERS_HEADERS = [
   "geojson_inline",
   "descricao",
   "ativo",
-  "criado_em"
+  "criado_em",
+  "layer_type",
+  "raster_url",
+  "bounds_json",
+  "legend_json"
 ];
 
 const COMMUNITIES_HEADERS = [
@@ -65,8 +70,9 @@ const ALERTA_EMAIL = "COLE_AQUI_SEU_EMAIL@EXEMPLO.COM";
 const LIMITE_PONTOS_ALERTA = 5;
 const JANELA_ALERTA_MINUTOS = 60;
 const EMAIL_COOLDOWN_MS = 60 * 60 * 1000;
-const MAX_PAYLOAD_CHARS = 3 * 1024 * 1024;
+const MAX_PAYLOAD_CHARS = 8 * 1024 * 1024;
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+const MAX_RASTER_BYTES = 5 * 1024 * 1024;
 const MAX_REQUESTS_PER_DEVICE_WINDOW = 10;
 const MAX_GLOBAL_REQUESTS_WINDOW = 60;
 const RATE_WINDOW_SECONDS = 600;
@@ -1961,7 +1967,7 @@ function handleAdminCreatePoint_(data) {
 
 
 // ============================================================================
-// CAMADAS TEMÁTICAS DO ATLAS INTERATIVO (ABA "AtlasLayers") — v6.1.0
+// CAMADAS TEMÁTICAS DO ATLAS INTERATIVO (VETORIAL + RASTER CLASSIFICADO) — v6.2.0
 // ============================================================================
 function getOrCreateAtlasLayersSheet_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -1971,8 +1977,55 @@ function getOrCreateAtlasLayersSheet_() {
     sheet = ss.insertSheet(ATLAS_LAYERS_SHEET_NAME);
     sheet.appendRow(ATLAS_LAYERS_HEADERS);
     sheet.getRange(1, 1, 1, ATLAS_LAYERS_HEADERS.length).setFontWeight("bold");
+    return sheet;
+  }
+  // Garante compatibilidade retroativa caso a aba tenha sido criada na v6.1.0
+  const lastCol = Math.max(1, sheet.getLastColumn());
+  const existingHeaders = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) { return String(h || "").trim(); });
+  for (let i = 0; i < ATLAS_LAYERS_HEADERS.length; i++) {
+    if (existingHeaders.indexOf(ATLAS_LAYERS_HEADERS[i]) < 0) {
+      const nextCol = sheet.getLastColumn() + 1;
+      sheet.getRange(1, nextCol).setValue(ATLAS_LAYERS_HEADERS[i]).setFontWeight("bold");
+      existingHeaders.push(ATLAS_LAYERS_HEADERS[i]);
+    }
   }
   return sheet;
+}
+
+function getOrCreateAtlasRasterFolder_() {
+  const folders = DriveApp.getFoldersByName(ATLAS_RASTER_FOLDER_NAME);
+  if (folders.hasNext()) return folders.next();
+  return DriveApp.createFolder(ATLAS_RASTER_FOLDER_NAME);
+}
+
+function saveRasterOverlayToDrive_(base64Data) {
+  const match = String(base64Data || "").match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\r\n]+)$/);
+  if (!match) {
+    throw new Error("VALIDATION: Imagem raster inválida. Use PNG, JPEG ou WebP.");
+  }
+  const contentType = match[1].toLowerCase();
+  const ext = ALLOWED_MIME_EXT[contentType] || "png";
+  const rawBase64 = match[2].replace(/\s+/g, "");
+  if (rawBase64.length > Math.ceil(MAX_RASTER_BYTES * 1.38)) {
+    throw new Error("VALIDATION: Raster classificado excede o limite de 5 MB.");
+  }
+  const bytes = Utilities.base64Decode(rawBase64);
+  if (bytes.length > MAX_RASTER_BYTES) {
+    throw new Error("VALIDATION: Raster classificado excede o limite de 5 MB.");
+  }
+  if (!verifyImageMagicBytes_(bytes, contentType)) {
+    throw new Error("VALIDATION: Conteúdo binário da imagem raster incompatível.");
+  }
+  const folder = getOrCreateAtlasRasterFolder_();
+  const safeName = "atlas_raster_" + Utilities.getUuid() + "." + ext;
+  const blob = Utilities.newBlob(bytes, contentType, safeName);
+  const file = folder.createFile(blob);
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  const fileId = file.getId();
+  return {
+    id: fileId,
+    url: "https://drive.google.com/thumbnail?id=" + fileId + "&sz=w1600"
+  };
 }
 
 function listAtlasLayersSafe_(onlyActive) {
@@ -2004,7 +2057,11 @@ function listAtlasLayersSafe_(onlyActive) {
         geojson_inline: String(obj.geojson_inline || ""),
         descricao: String(obj.descricao || "").trim(),
         ativo: ativo,
-        criado_em: String(obj.criado_em || "")
+        criado_em: String(obj.criado_em || ""),
+        layer_type: String(obj.layer_type || "vector").trim().toLowerCase(),
+        raster_url: String(obj.raster_url || "").trim(),
+        bounds_json: String(obj.bounds_json || ""),
+        legend_json: String(obj.legend_json || "")
       });
     }
   } catch (err) {
@@ -2023,39 +2080,88 @@ function handleAdminSaveAtlasLayer_(data) {
   const opacidade = isFinite(opacidadeNum) ? Math.min(1, Math.max(0.1, opacidadeNum)) : 0.75;
   const kmlUrl = sanitizeSheetCell_(data.kml_url || "", 500);
   const descricao = sanitizeSheetCell_(data.descricao || "", 500);
+  const layerType = String(data.layer_type || "vector").trim().toLowerCase() === "raster" ? "raster" : "vector";
   let geojsonInline = String(data.geojson_inline || "").trim();
+  let rasterUrl = sanitizeSheetCell_(data.raster_url || "", 500);
+  const boundsJson = String(data.bounds_json || "").trim();
+  const legendJson = String(data.legend_json || "").trim();
 
   if (nome.length < 2) {
     throw new Error("VALIDATION: Informe o nome da camada temática do Atlas.");
   }
-  if (!kmlUrl && !geojsonInline) {
-    throw new Error("VALIDATION: Informe um link KML/GeoJSON ou envie um arquivo (.kml / .geojson).");
-  }
-  if (kmlUrl && !/^https?:\/\//i.test(kmlUrl) && !/^data\//i.test(kmlUrl)) {
-    throw new Error("VALIDATION: O link da camada deve começar com https:// ou data/.");
-  }
-  if (geojsonInline) {
-    if (geojsonInline.length > 46000) {
-      throw new Error("VALIDATION: Arquivo muito grande para armazenamento direto na célula (máx. ~45 KB). Hospede o arquivo e cole o link HTTPS.");
+
+  if (layerType === "raster") {
+    if (!boundsJson) {
+      throw new Error("VALIDATION: Informe a extensão geográfica (Bounding Box) do raster.");
     }
     try {
-      JSON.parse(geojsonInline);
+      const b = JSON.parse(boundsJson);
+      if (!Array.isArray(b) || b.length !== 2) throw new Error("invalid");
     } catch (_) {
-      throw new Error("VALIDATION: Conteúdo GeoJSON inválido.");
+      throw new Error("VALIDATION: Bounding Box do raster inválido.");
+    }
+    if (data.raster_base64 && String(data.raster_base64).trim() !== "") {
+      const saved = saveRasterOverlayToDrive_(String(data.raster_base64));
+      rasterUrl = saved.url;
+    }
+    if (!rasterUrl) {
+      throw new Error("VALIDATION: Envie um arquivo raster (.tif/.png/.jpg) ou informe um link HTTPS de imagem.");
+    }
+    if (!/^https?:\/\//i.test(rasterUrl) && !/^data\//i.test(rasterUrl)) {
+      throw new Error("VALIDATION: A URL do raster deve começar com https:// ou data/.");
+    }
+    geojsonInline = "";
+  } else {
+    if (!kmlUrl && !geojsonInline) {
+      throw new Error("VALIDATION: Informe um link KML/GeoJSON ou envie um arquivo (.kml / .geojson).");
+    }
+    if (kmlUrl && !/^https?:\/\//i.test(kmlUrl) && !/^data\//i.test(kmlUrl)) {
+      throw new Error("VALIDATION: O link da camada deve começar com https:// ou data/.");
+    }
+    if (geojsonInline) {
+      if (geojsonInline.length > 46000) {
+        throw new Error("VALIDATION: Arquivo muito grande para armazenamento direto na célula (máx. ~45 KB). Hospede o arquivo e cole o link HTTPS.");
+      }
+      try {
+        JSON.parse(geojsonInline);
+      } catch (_) {
+        throw new Error("VALIDATION: Conteúdo GeoJSON inválido.");
+      }
     }
   }
 
   const sheet = getOrCreateAtlasLayersSheet_();
   const id = sanitizeSheetCell_(data.id || ("atlas-" + Utilities.getUuid().slice(0, 8)), 60);
   const nowIso = new Date().toISOString();
-  const rowValues = [id, comunidadeId, nome, grupo, cor, opacidade, kmlUrl, geojsonInline, descricao, "SIM", nowIso];
 
   const values = sheet.getDataRange().getValues();
-  const idxId = values[0].indexOf("id");
+  const headers = values[0].map(function (h) { return String(h || "").trim(); });
+  const recordObj = {
+    id: id,
+    comunidade_id: comunidadeId,
+    nome: nome,
+    grupo: grupo,
+    cor: cor,
+    opacidade: opacidade,
+    kml_url: kmlUrl,
+    geojson_inline: geojsonInline,
+    descricao: descricao,
+    ativo: "SIM",
+    criado_em: nowIso,
+    layer_type: layerType,
+    raster_url: rasterUrl,
+    bounds_json: boundsJson,
+    legend_json: legendJson.slice(0, 45000)
+  };
+  const rowValues = headers.map(function (h) {
+    return recordObj[h] !== undefined ? recordObj[h] : "";
+  });
+
+  const idxId = headers.indexOf("id");
   let updated = false;
   for (let i = 1; i < values.length; i++) {
     if (String(values[i][idxId] || "").trim() === id) {
-      sheet.getRange(i + 1, 1, 1, ATLAS_LAYERS_HEADERS.length).setValues([rowValues]);
+      sheet.getRange(i + 1, 1, 1, headers.length).setValues([rowValues]);
       updated = true;
       break;
     }
@@ -2069,12 +2175,14 @@ function handleAdminSaveAtlasLayer_(data) {
     id,
     comunidadeId,
     nome,
-    grupo + " • " + (kmlUrl || "GeoJSON embutido")
+    (layerType === "raster" ? "RASTER • " : "VETOR • ") + grupo
   );
 
   return jsonResponse_({
     status: "ok",
     id: id,
+    layer_type: layerType,
+    raster_url: rasterUrl,
     atlas_layers: listAtlasLayersSafe_(false)
   });
 }

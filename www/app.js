@@ -3111,22 +3111,44 @@ function renderPublicAtlasLayersCard() {
   }
 
   listEl.innerHTML = matching
-    .map(
-      (layer) => `
+    .map((layer) => {
+      const isRaster = String(layer.layer_type || "vector").toLowerCase() === "raster";
+      let rasterLegendHtml = "";
+      if (isRaster && layer.legend_json) {
+        try {
+          const leg = JSON.parse(layer.legend_json);
+          if (Array.isArray(leg.classes) && leg.classes.length) {
+            rasterLegendHtml =
+              `<ul class="atlas-raster-sublegend hidden" data-raster-leg="${escapeHtml(layer.id)}">` +
+              leg.classes
+                .map(
+                  (c) =>
+                    `<li><span class="atlas-public-swatch" style="background:${escapeHtml(c.color || "#e67e22")}"></span><span>${escapeHtml(c.label || "")}</span></li>`
+                )
+                .join("") +
+              `</ul>`;
+          }
+        } catch (_) {}
+      }
+
+      return `
         <li>
           <label class="atlas-public-item" title="${escapeHtml(layer.descricao || layer.grupo || layer.nome)}">
             <input type="checkbox" class="atlas-layer-chk" data-atlas-id="${escapeHtml(layer.id)}" />
-            <span class="atlas-public-swatch" style="background:${escapeHtml(layer.cor || "#e67e22")}"></span>
+            <span class="atlas-public-swatch" style="background:${isRaster ? "linear-gradient(135deg,#16a34a,#facc15,#dc2626)" : escapeHtml(layer.cor || "#e67e22")}"></span>
             <span>${escapeHtml(layer.nome)}</span>
           </label>
+          ${rasterLegendHtml}
         </li>
-      `
-    )
+      `;
+    })
     .join("");
 
   listEl.querySelectorAll(".atlas-layer-chk").forEach((chk) => {
     chk.addEventListener("change", () => {
       const layerObj = matching.find((x) => x.id === chk.dataset.atlasId);
+      const subLeg = listEl.querySelector(`[data-raster-leg="${chk.dataset.atlasId}"]`);
+      if (subLeg) subLeg.classList.toggle("hidden", !chk.checked);
       if (layerObj) togglePublicAtlasLayer(layerObj, chk.checked);
     });
   });
@@ -3147,6 +3169,19 @@ async function togglePublicAtlasLayer(layerObj, visible) {
   }
 
   try {
+    const isRaster = String(layerObj.layer_type || "vector").toLowerCase() === "raster";
+    if (isRaster) {
+      const imgUrl = layerObj.raster_url || "";
+      const bounds = layerObj.bounds_json ? JSON.parse(layerObj.bounds_json) : null;
+      if (!imgUrl || !Array.isArray(bounds) || bounds.length !== 2) {
+        throw new Error("Metadados de raster incompletos");
+      }
+      const opacity = Math.min(1, Math.max(0.15, Number(layerObj.opacidade) || 0.75));
+      const overlay = L.imageOverlay(imgUrl, bounds, { opacity, interactive: false }).addTo(map);
+      atlasOverlayLayers[layerObj.id] = overlay;
+      return;
+    }
+
     let gj = null;
     if (layerObj.geojson_inline) {
       gj = JSON.parse(layerObj.geojson_inline);
