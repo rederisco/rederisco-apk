@@ -1,21 +1,31 @@
-/**
- * RedeRisco - Backend gratuito com Google Sheets + Google Drive (Google Apps Script)
- * Versão endurecida (v3.0.0):
- * - SEC-01: Validação de MIME, magic bytes, tamanho máximo (~2 MB) e nome UUID no Drive
- * - SEC-02: Timestamp do servidor, rate limiting via CacheService, cooldown de e-mail (60 min)
- * - SEC-03: Sanitização anti-Formula Injection em todas as células gravadas no Sheets
- * - SEC-08: LockService contra race conditions, allowlists e cercas das 3 comunidades
- * - SEC-12: Allowlist de colunas públicas no doGet (omite Device_ID, Device_Type, foto_id)
- * - SEC-14: Erros genéricos ao cliente (detalhes em Logger) e suporte a PropertiesService
- * - Ciclo de Vida: coluna status_ciclo iniciada sempre em "Registrado" (editável apenas no Sheets/Dashboard Admin)
- */
+// ============================================================================
+// REDERISCO — GOOGLE APPS SCRIPT BACKEND | VERSÃO: v6.1.0 (29/12/2026)
+// Novidades v6.1.0: Aba AtlasLayers (camadas temáticas do Atlas Interativo),
+// aba Comunidades, formulário padronizado obrigatório e versão exposta na API.
+// ============================================================================
+const SCRIPT_VERSION = "6.1.0";
 
 const SHEET_NAME = "Ocorrencias";
 const CONFIRMATIONS_SHEET_NAME = "Confirmacoes";
 const AUDIT_LOG_SHEET_NAME = "AuditLog";
 const RESEARCHERS_SHEET_NAME = "Pesquisadores";
 const COMMUNITIES_SHEET_NAME = "Comunidades";
+const ATLAS_LAYERS_SHEET_NAME = "AtlasLayers";
 const BACKUP_FOLDER_NAME = "RedeRisco_Backups";
+
+const ATLAS_LAYERS_HEADERS = [
+  "id",
+  "comunidade_id",
+  "nome",
+  "grupo",
+  "cor",
+  "opacidade",
+  "kml_url",
+  "geojson_inline",
+  "descricao",
+  "ativo",
+  "criado_em"
+];
 
 const COMMUNITIES_HEADERS = [
   "id",
@@ -255,13 +265,16 @@ function doGet() {
     const values = sheet.getDataRange().getValues();
     const confirmCounts = getConfirmationCountsMap_();
     const comunidadesAtivas = listCommunitiesSafe_(true);
+    const atlasLayersAtivas = listAtlasLayersSafe_(true);
 
     if (values.length <= 1) {
       return jsonResponse_({
         status: "ok",
+        version: SCRIPT_VERSION,
         data: [],
         confirmacoes: confirmCounts,
-        comunidades: comunidadesAtivas
+        comunidades: comunidadesAtivas,
+        atlas_layers: atlasLayersAtivas
       });
     }
 
@@ -291,9 +304,11 @@ function doGet() {
 
     return jsonResponse_({
       status: "ok",
+      version: SCRIPT_VERSION,
       data: points,
       confirmacoes: confirmCounts,
-      comunidades: comunidadesAtivas
+      comunidades: comunidadesAtivas,
+      atlas_layers: atlasLayersAtivas
     });
   } catch (err) {
     Logger.log("Erro em doGet: " + String(err));
@@ -375,11 +390,14 @@ function doPost(e) {
       data.action === "admin_manage_researcher" ||
       data.action === "admin_save_community" ||
       data.action === "admin_toggle_community" ||
-      data.action === "admin_create_point"
+      data.action === "admin_create_point" ||
+      data.action === "admin_save_atlas_layer" ||
+      data.action === "admin_toggle_atlas_layer" ||
+      data.action === "admin_delete_atlas_layer"
     ) {
       verifyAdminTokenOrThrow_(data.admin_token);
       if (data.action === "admin_auth") {
-        return jsonResponse_({ status: "ok", authenticated: true });
+        return jsonResponse_({ status: "ok", authenticated: true, version: SCRIPT_VERSION });
       }
       lock.waitLock(15000);
       if (data.action === "admin_list") {
@@ -411,6 +429,15 @@ function doPost(e) {
       }
       if (data.action === "admin_create_point") {
         return handleAdminCreatePoint_(data);
+      }
+      if (data.action === "admin_save_atlas_layer") {
+        return handleAdminSaveAtlasLayer_(data);
+      }
+      if (data.action === "admin_toggle_atlas_layer") {
+        return handleAdminToggleAtlasLayer_(data);
+      }
+      if (data.action === "admin_delete_atlas_layer") {
+        return handleAdminDeleteAtlasLayer_(data);
       }
     }
 
@@ -1110,15 +1137,18 @@ function handleAdminList_() {
   const lastBackupInfo = getLastBackupMetadata_();
   const researchersList = listResearchersSafe_();
   const communitiesList = listCommunitiesSafe_(false);
+  const atlasLayersList = listAtlasLayersSafe_(false);
 
   return jsonResponse_({
     status: "ok",
+    version: SCRIPT_VERSION,
     data: points,
     confirmacoes: confirmCounts,
     audit_log: auditRows,
     backup_info: lastBackupInfo,
     pesquisadores: researchersList,
-    comunidades: communitiesList
+    comunidades: communitiesList,
+    atlas_layers: atlasLayersList
   });
 }
 
@@ -1927,4 +1957,162 @@ function handleAdminCreatePoint_(data) {
     geo_status: geoStatus,
     status_ciclo: statusCiclo
   });
+}
+
+
+// ============================================================================
+// CAMADAS TEMÁTICAS DO ATLAS INTERATIVO (ABA "AtlasLayers") — v6.1.0
+// ============================================================================
+function getOrCreateAtlasLayersSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return null;
+  let sheet = ss.getSheetByName(ATLAS_LAYERS_SHEET_NAME);
+  if (!sheet) {
+    sheet = ss.insertSheet(ATLAS_LAYERS_SHEET_NAME);
+    sheet.appendRow(ATLAS_LAYERS_HEADERS);
+    sheet.getRange(1, 1, 1, ATLAS_LAYERS_HEADERS.length).setFontWeight("bold");
+  }
+  return sheet;
+}
+
+function listAtlasLayersSafe_(onlyActive) {
+  const out = [];
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = ss && ss.getSheetByName(ATLAS_LAYERS_SHEET_NAME);
+    if (!sheet || sheet.getLastRow() <= 1) return out;
+    const values = sheet.getDataRange().getValues();
+    const headers = values[0];
+    for (let i = 1; i < values.length; i++) {
+      const row = values[i];
+      if (!row || row.every((c) => c === "" || c === null)) continue;
+      const obj = {};
+      for (let c = 0; c < headers.length; c++) {
+        obj[String(headers[c] || "")] = row[c];
+      }
+      const ativo = String(obj.ativo || "SIM").trim().toUpperCase();
+      if (onlyActive && ativo !== "SIM" && ativo !== "TRUE" && ativo !== "1") continue;
+      if (!obj.id || !obj.nome) continue;
+      out.push({
+        id: String(obj.id).trim(),
+        comunidade_id: String(obj.comunidade_id || "dois-carneiros").trim(),
+        nome: String(obj.nome).trim(),
+        grupo: String(obj.grupo || "Mapas Temáticos").trim(),
+        cor: String(obj.cor || "#e67e22").trim(),
+        opacidade: Number(obj.opacidade) || 0.75,
+        kml_url: String(obj.kml_url || "").trim(),
+        geojson_inline: String(obj.geojson_inline || ""),
+        descricao: String(obj.descricao || "").trim(),
+        ativo: ativo,
+        criado_em: String(obj.criado_em || "")
+      });
+    }
+  } catch (err) {
+    Logger.log("Erro listAtlasLayersSafe_: " + String(err));
+  }
+  return out;
+}
+
+function handleAdminSaveAtlasLayer_(data) {
+  const comunidadeId = sanitizeSheetCell_(data.comunidade_id || "dois-carneiros", 60);
+  const nome = sanitizeSheetCell_(data.nome || "", 100);
+  const grupo = sanitizeSheetCell_(data.grupo || "Mapas Temáticos", 80);
+  const corRaw = String(data.cor || "#e67e22").trim();
+  const cor = /^#[0-9a-fA-F]{6}$/.test(corRaw) ? corRaw : "#e67e22";
+  const opacidadeNum = Number(data.opacidade);
+  const opacidade = isFinite(opacidadeNum) ? Math.min(1, Math.max(0.1, opacidadeNum)) : 0.75;
+  const kmlUrl = sanitizeSheetCell_(data.kml_url || "", 500);
+  const descricao = sanitizeSheetCell_(data.descricao || "", 500);
+  let geojsonInline = String(data.geojson_inline || "").trim();
+
+  if (nome.length < 2) {
+    throw new Error("VALIDATION: Informe o nome da camada temática do Atlas.");
+  }
+  if (!kmlUrl && !geojsonInline) {
+    throw new Error("VALIDATION: Informe um link KML/GeoJSON ou envie um arquivo (.kml / .geojson).");
+  }
+  if (kmlUrl && !/^https?:\/\//i.test(kmlUrl) && !/^data\//i.test(kmlUrl)) {
+    throw new Error("VALIDATION: O link da camada deve começar com https:// ou data/.");
+  }
+  if (geojsonInline) {
+    if (geojsonInline.length > 46000) {
+      throw new Error("VALIDATION: Arquivo muito grande para armazenamento direto na célula (máx. ~45 KB). Hospede o arquivo e cole o link HTTPS.");
+    }
+    try {
+      JSON.parse(geojsonInline);
+    } catch (_) {
+      throw new Error("VALIDATION: Conteúdo GeoJSON inválido.");
+    }
+  }
+
+  const sheet = getOrCreateAtlasLayersSheet_();
+  const id = sanitizeSheetCell_(data.id || ("atlas-" + Utilities.getUuid().slice(0, 8)), 60);
+  const nowIso = new Date().toISOString();
+  const rowValues = [id, comunidadeId, nome, grupo, cor, opacidade, kmlUrl, geojsonInline, descricao, "SIM", nowIso];
+
+  const values = sheet.getDataRange().getValues();
+  const idxId = values[0].indexOf("id");
+  let updated = false;
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][idxId] || "").trim() === id) {
+      sheet.getRange(i + 1, 1, 1, ATLAS_LAYERS_HEADERS.length).setValues([rowValues]);
+      updated = true;
+      break;
+    }
+  }
+  if (!updated) {
+    sheet.appendRow(rowValues);
+  }
+
+  appendAuditLog_(
+    updated ? "ATLAS_LAYER_ATUALIZADO" : "ATLAS_LAYER_CRIADO",
+    id,
+    comunidadeId,
+    nome,
+    grupo + " • " + (kmlUrl || "GeoJSON embutido")
+  );
+
+  return jsonResponse_({
+    status: "ok",
+    id: id,
+    atlas_layers: listAtlasLayersSafe_(false)
+  });
+}
+
+function handleAdminToggleAtlasLayer_(data) {
+  const id = String(data.id || "").trim();
+  const ativo = String(data.ativo || "SIM").trim().toUpperCase() === "NAO" ? "NAO" : "SIM";
+  if (!id) throw new Error("VALIDATION: Informe o ID da camada.");
+
+  const sheet = getOrCreateAtlasLayersSheet_();
+  const values = sheet.getDataRange().getValues();
+  const idxId = values[0].indexOf("id");
+  const idxAtivo = values[0].indexOf("ativo");
+
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][idxId] || "").trim() === id) {
+      sheet.getRange(i + 1, idxAtivo + 1).setValue(ativo);
+      appendAuditLog_("ATLAS_LAYER_STATUS", id, "", ativo, "Alterado no Dashboard Admin");
+      return jsonResponse_({ status: "ok", atlas_layers: listAtlasLayersSafe_(false) });
+    }
+  }
+  throw new Error("VALIDATION: Camada do Atlas não encontrada.");
+}
+
+function handleAdminDeleteAtlasLayer_(data) {
+  const id = String(data.id || "").trim();
+  if (!id) throw new Error("VALIDATION: Informe o ID da camada.");
+
+  const sheet = getOrCreateAtlasLayersSheet_();
+  const values = sheet.getDataRange().getValues();
+  const idxId = values[0].indexOf("id");
+
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][idxId] || "").trim() === id) {
+      sheet.deleteRow(i + 1);
+      appendAuditLog_("ATLAS_LAYER_REMOVIDO", id, "", "REMOVIDO", "Excluído no Dashboard Admin");
+      return jsonResponse_({ status: "ok", atlas_layers: listAtlasLayersSafe_(false) });
+    }
+  }
+  throw new Error("VALIDATION: Camada do Atlas não encontrada.");
 }

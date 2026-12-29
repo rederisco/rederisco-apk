@@ -102,6 +102,8 @@ let activeBaseLayer = "satellite";
 let pointsLayerGroup = null;
 let manchaLayer = null;
 let boundaryLayer = null;
+let atlasOverlayLayers = {};
+let cloudAtlasLayers = [];
 let userLocationMarker = null;
 let allPoints = [];
 let currentPhotoDataUrl = "";
@@ -832,6 +834,7 @@ async function activateCommunity(communityId, { silentToast = true, animateCamer
   populateThemeSelectors();
   renderLegendAndFilterPills();
   updateFilterBadge();
+  renderPublicAtlasLayersCard();
 
   // Limpa marcadores antigos e camada de mancha antes de mover a câmera
   if (pointsLayerGroup) {
@@ -1081,6 +1084,15 @@ function initThemeSelectorsAndLegend() {
     toggleBtn.addEventListener("click", () => {
       const isCollapsed = legendEl.classList.toggle("collapsed");
       toggleBtn.setAttribute("aria-expanded", String(!isCollapsed));
+    });
+  }
+
+  const atlasCard = document.getElementById("atlas-layers-card");
+  const atlasToggleBtn = document.getElementById("btn-toggle-atlas-card");
+  if (atlasToggleBtn && atlasCard) {
+    atlasToggleBtn.addEventListener("click", () => {
+      const isCollapsed = atlasCard.classList.toggle("collapsed");
+      atlasToggleBtn.setAttribute("aria-expanded", String(!isCollapsed));
     });
   }
 
@@ -1603,6 +1615,10 @@ async function fetchCloudSheetData(forceRefresh = false) {
     }
     if (payload && Array.isArray(payload.comunidades)) {
       registerDynamicCommunitiesFromCloud(payload.comunidades);
+    }
+    if (payload && Array.isArray(payload.atlas_layers)) {
+      cloudAtlasLayers = payload.atlas_layers;
+      renderPublicAtlasLayersCard();
     }
     cloudSheetCache = { fetchedAt: Date.now(), points: list };
     return list;
@@ -3055,4 +3071,113 @@ async function loadAllThreeCommunitiesWeatherInHub() {
       `;
     })
     .join("");
+}
+
+
+// ============================================================================
+// CAMADAS TEMÁTICAS DO ATLAS INTERATIVO (PUBLICADAS PELO DASHBOARD ADMIN)
+// ============================================================================
+function clearPublicAtlasOverlayLayers() {
+  if (!map) return;
+  Object.keys(atlasOverlayLayers).forEach((id) => {
+    const lyr = atlasOverlayLayers[id];
+    if (lyr && map.hasLayer(lyr)) map.removeLayer(lyr);
+  });
+  atlasOverlayLayers = {};
+}
+
+function renderPublicAtlasLayersCard() {
+  const card = document.getElementById("atlas-layers-card");
+  const listEl = document.getElementById("atlas-layers-public-list");
+  if (!card || !listEl) return;
+
+  clearPublicAtlasOverlayLayers();
+
+  const comm = getActiveCommunity();
+  const matching = (cloudAtlasLayers || []).filter((l) => l && l.comunidade_id === comm.id);
+  const isAtlasSection = comm.section === "atlas";
+
+  if (!isAtlasSection && matching.length === 0) {
+    card.classList.add("hidden");
+    return;
+  }
+
+  card.classList.remove("hidden");
+
+  if (!matching.length) {
+    listEl.innerHTML =
+      '<li class="atlas-empty-hint">Atlas pronto para receber mapas temáticos pelo Dashboard Privado.</li>';
+    return;
+  }
+
+  listEl.innerHTML = matching
+    .map(
+      (layer) => `
+        <li>
+          <label class="atlas-public-item" title="${escapeHtml(layer.descricao || layer.grupo || layer.nome)}">
+            <input type="checkbox" class="atlas-layer-chk" data-atlas-id="${escapeHtml(layer.id)}" />
+            <span class="atlas-public-swatch" style="background:${escapeHtml(layer.cor || "#e67e22")}"></span>
+            <span>${escapeHtml(layer.nome)}</span>
+          </label>
+        </li>
+      `
+    )
+    .join("");
+
+  listEl.querySelectorAll(".atlas-layer-chk").forEach((chk) => {
+    chk.addEventListener("change", () => {
+      const layerObj = matching.find((x) => x.id === chk.dataset.atlasId);
+      if (layerObj) togglePublicAtlasLayer(layerObj, chk.checked);
+    });
+  });
+}
+
+async function togglePublicAtlasLayer(layerObj, visible) {
+  if (!map || !layerObj) return;
+  const existing = atlasOverlayLayers[layerObj.id];
+
+  if (!visible) {
+    if (existing && map.hasLayer(existing)) map.removeLayer(existing);
+    return;
+  }
+
+  if (existing) {
+    existing.addTo(map);
+    return;
+  }
+
+  try {
+    let gj = null;
+    if (layerObj.geojson_inline) {
+      gj = JSON.parse(layerObj.geojson_inline);
+    } else if (layerObj.kml_url) {
+      const res = await fetch(layerObj.kml_url);
+      if (!res.ok) throw new Error("Falha ao carregar camada");
+      const txt = await res.text();
+      if (txt.trim().startsWith("{")) {
+        gj = JSON.parse(txt);
+      } else {
+        const xml = new DOMParser().parseFromString(txt, "text/xml");
+        gj = kmlToGeoJSON(xml);
+      }
+    }
+    if (!gj) return;
+
+    const color = layerObj.cor || "#e67e22";
+    const fillOpacity = Math.min(0.85, Math.max(0.1, Number(layerObj.opacidade) || 0.35));
+    const leafletLayer = L.geoJSON(gj, {
+      style: { color, weight: 2.5, fillColor: color, fillOpacity },
+      pointToLayer: (_, latlng) =>
+        L.circleMarker(latlng, { radius: 6, fillColor: color, color: "#ffffff", weight: 1.5, fillOpacity: 0.92 }),
+      onEachFeature: (feat, lyr) => {
+        const title = feat?.properties?.name || layerObj.nome;
+        const extra = layerObj.descricao ? `<br/><small>${escapeHtml(layerObj.descricao)}</small>` : "";
+        lyr.bindPopup(`<strong>${escapeHtml(title)}</strong><br/><em>${escapeHtml(layerObj.grupo || "Atlas Interativo")}</em>${extra}`);
+      }
+    }).addTo(map);
+
+    atlasOverlayLayers[layerObj.id] = leafletLayer;
+  } catch (_) {
+    showToast(`Não foi possível carregar a camada "${layerObj.nome}".`, true, 2600);
+  }
 }

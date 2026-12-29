@@ -178,6 +178,17 @@
             <span>Resumo</span>
           </button>
 
+          <!-- Card exclusivo do Atlas Interativo: Camadas Temáticas publicadas pelo Dashboard -->
+          <div id="atlas-layers-card" class="map-legend atlas-layers-card hidden" aria-label="Camadas do Atlas Interativo">
+            <button id="btn-toggle-atlas-card" type="button" class="legend-header" aria-expanded="true">
+              <span class="legend-title">Camadas do Atlas</span>
+              <span id="atlas-card-chevron" class="legend-chevron" aria-hidden="true">▾</span>
+            </button>
+            <div id="atlas-layers-body" class="legend-body">
+              <ul id="atlas-layers-public-list" class="atlas-public-list"></ul>
+            </div>
+          </div>
+
           <div id="map-legend" class="map-legend" aria-label="Legenda temática do mapa">
             <button id="btn-toggle-legend" type="button" class="legend-header" aria-expanded="true">
               <span id="legend-title" class="legend-title">Tipo de Observação</span>
