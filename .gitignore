@@ -9,5 +9,10 @@ android/.idea/
 *.iml
 dados/
 admin/
+keys/
 *.xlsx
 *.csv
+*.jks
+*.p12
+*.pfx
+*.keystore

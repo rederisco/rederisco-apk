@@ -6,7 +6,7 @@
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' data: blob: https://server.arcgisonline.com https://*.tile.openstreetmap.org https://drive.google.com https://lh3.googleusercontent.com; connect-src 'self' https://api.open-meteo.com https://script.google.com https://script.googleusercontent.com https://nominatim.openstreetmap.org https://server.arcgisonline.com; frame-src https://hexacloud.com.br; object-src 'none'; base-uri 'self'; form-action 'self';"
+    content="default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' data: blob: https://server.arcgisonline.com https://*.tile.openstreetmap.org https://drive.google.com https://lh3.googleusercontent.com; connect-src 'self' https:; frame-src https://hexacloud.com.br; object-src 'none'; base-uri 'self'; form-action 'self';"
   />
   <meta name="theme-color" content="#e67e22" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -248,6 +248,37 @@
         </div>
       </section>
 
+      <!-- TELA PLANOS DE AÇÃO COMUNITÁRIO (AVISO EM DESENVOLVIMENTO) -->
+      <section id="tab-planos" class="tab-panel sobre-panel" role="region" aria-label="Planos de Ação Comunitário">
+        <div class="panel-scroll sobre-scroll">
+          <div class="card about-card planos-dev-card">
+            <div class="about-top-bar">
+              <button id="btn-planos-back-card" type="button" class="btn-back-inline">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="15 18 9 12 15 6"></polyline>
+                </svg>
+                <span>Voltar aos mapas</span>
+              </button>
+            </div>
+
+            <div class="planos-dev-hero">
+              <div class="planos-dev-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="38" height="38" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path>
+                  <rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect>
+                  <path d="M9 14l2 2 4-4"></path>
+                </svg>
+              </div>
+              <span class="planos-dev-badge">Em construção participativa</span>
+              <h2>Planos de Ação Comunitário</h2>
+              <p class="planos-dev-text">
+                Esta seção está <strong>em desenvolvimento junto às comunidades</strong>. Em breve, você poderá acompanhar por aqui as ações prioritárias, pactuações locais e metas construídas de forma colaborativa em cada território.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- TELA SOBRE (acessível pelo botão Sobre no card flutuante) -->
       <section id="tab-sobre" class="tab-panel sobre-panel" role="region" aria-label="Sobre o RedeRisco">
         <div class="panel-scroll sobre-scroll">
@@ -320,10 +351,10 @@
       </div>
 
       <div class="hub-menu-scroll">
-        <!-- Seção 1: Comunidades Mapeadas -->
+        <!-- Seção 1: Rede de Comunidades & Atlas Interativo -->
         <section class="hub-section">
-          <h3 class="hub-section-title">Comunidades</h3>
-          <div class="hub-comm-grid">
+          <h3 class="hub-section-title">Rede de Comunidades</h3>
+          <div id="hub-comm-grid" class="hub-comm-grid">
             <button type="button" class="hub-comm-card" data-hub-community="jardim-uchoa">
               <span class="hub-tile-icon hub-icon-orange" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
@@ -351,17 +382,24 @@
               </span>
               <span class="hub-comm-active-tag">Ativa</span>
             </button>
+          </div>
+        </section>
 
+        <!-- Seção 1B: Atlas Interativo -->
+        <section class="hub-section">
+          <h3 class="hub-section-title">Atlas Interativo</h3>
+          <div class="hub-comm-grid">
             <button type="button" class="hub-comm-card" data-hub-community="dois-carneiros">
               <span class="hub-tile-icon hub-icon-green" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M12 21s-6.5-5.8-6.5-11.2a6.5 6.5 0 1 1 13 0C18.5 15.2 12 21 12 21z"></path>
-                  <circle cx="12" cy="9.8" r="2.2"></circle>
+                  <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                  <polyline points="2 17 12 22 22 17"></polyline>
+                  <polyline points="2 12 12 17 22 12"></polyline>
                 </svg>
               </span>
               <span class="hub-comm-info">
-                <strong>Dois Carneiros</strong>
-                <small>Jaboatão dos Guararapes</small>
+                <strong>Atlas Interativo Dois Carneiros</strong>
+                <small>Jaboatão dos Guararapes &bull; Mapas Temáticos</small>
               </span>
               <span class="hub-comm-active-tag">Ativa</span>
             </button>
@@ -889,7 +927,7 @@
           <input id="input-lng" name="longitude" type="hidden" required />
 
           <div class="form-group">
-            <label for="input-categoria">Categoria / Camada</label>
+            <label for="input-categoria">Categoria / Camada <span class="req-star">*</span></label>
             <select id="input-categoria" name="categoria" required>
               <option value="">Selecione uma categoria...</option>
               <option value="Inundação">Inundação</option>
@@ -903,7 +941,7 @@
           </div>
 
           <div id="group-altura-agua" class="form-group hidden">
-            <label for="input-altura-agua">Altura máxima da água</label>
+            <label for="input-altura-agua">Altura máxima da água <span class="req-star">*</span></label>
             <select id="input-altura-agua" name="altura_agua">
               <option value="">Selecione o nível...</option>
               <option value="Alta: Na cintura ou acima (Mais de 80 cm)">Alta: Na cintura ou acima (&gt; 80 cm)</option>
@@ -913,11 +951,26 @@
           </div>
 
           <div class="form-group">
-            <label for="input-descricao">Descrição</label>
+            <label for="input-endereco">Endereço ou Ponto de Referência <span class="req-star">*</span></label>
+            <input
+              id="input-endereco"
+              name="endereco"
+              type="text"
+              class="form-text-input"
+              minlength="3"
+              maxlength="260"
+              placeholder="Ex.: Rua Córrego da Areia, próx. à UPA ou mercado..."
+              required
+            />
+          </div>
+
+          <div class="form-group">
+            <label for="input-descricao">Descrição <span class="req-star">*</span></label>
             <textarea
               id="input-descricao"
               name="descricao"
               rows="4"
+              minlength="5"
               maxlength="1000"
               placeholder="Descreva o risco observado, ponto de referência, gravidade ou impactos..."
               required
@@ -953,60 +1006,82 @@
       </div>
     </div>
 
-    <!-- Barra de Navegação Inferior Multi-Comunidade (3 comunidades preservadas) -->
-    <nav class="bottom-nav" role="tablist" aria-label="Comunidades">
-      <div id="nav-active-indicator" class="nav-active-indicator" aria-hidden="true"></div>
+    <!-- Nova Barra de Navegação Inferior com Morfing (Rede de Comunidades + Atlas Interativo Dois Carneiros + Planos de Ação) -->
+    <nav id="bottom-nav" class="bottom-nav bottom-nav-morph" role="navigation" aria-label="Navegação principal">
+      <!-- Estado 1: Menu Principal da Barra -->
+      <div id="nav-main-view" class="nav-morph-stage nav-main-view">
+        <div id="nav-active-indicator" class="nav-active-indicator" aria-hidden="true"></div>
 
-      <button
-        id="nav-jardim-uchoa"
-        class="nav-btn active"
-        type="button"
-        role="tab"
-        aria-selected="true"
-        data-tab="tab-mapa"
-        data-community="jardim-uchoa"
-        data-index="0"
-      >
-        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 21s-6.5-5.8-6.5-11.2a6.5 6.5 0 1 1 13 0C18.5 15.2 12 21 12 21z"></path>
-          <circle cx="12" cy="9.8" r="2.2"></circle>
-        </svg>
-        <span class="nav-label">Jardim Uchôa - Recife</span>
-      </button>
+        <button
+          id="nav-btn-rede"
+          class="nav-btn active"
+          type="button"
+          aria-expanded="false"
+          data-nav-mode="rede"
+          data-index="0"
+        >
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="5" r="2.5"></circle>
+            <circle cx="5" cy="18" r="2.5"></circle>
+            <circle cx="19" cy="18" r="2.5"></circle>
+            <line x1="10.7" y1="7.2" x2="6.3" y2="15.8"></line>
+            <line x1="13.3" y1="7.2" x2="17.7" y2="15.8"></line>
+            <line x1="7.5" y1="18" x2="16.5" y2="18"></line>
+          </svg>
+          <span class="nav-label">Rede de Comunidades</span>
+        </button>
 
-      <button
-        id="nav-nova-descoberta"
-        class="nav-btn"
-        type="button"
-        role="tab"
-        aria-selected="false"
-        data-tab="tab-mapa"
-        data-community="nova-descoberta"
-        data-index="1"
-      >
-        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 21s-6.5-5.8-6.5-11.2a6.5 6.5 0 1 1 13 0C18.5 15.2 12 21 12 21z"></path>
-          <circle cx="12" cy="9.8" r="2.2"></circle>
-        </svg>
-        <span class="nav-label">Nova Descoberta - Recife</span>
-      </button>
+        <button
+          id="nav-btn-atlas"
+          class="nav-btn"
+          type="button"
+          data-nav-mode="atlas"
+          data-community="dois-carneiros"
+          data-index="1"
+        >
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+            <polyline points="2 17 12 22 22 17"></polyline>
+            <polyline points="2 12 12 17 22 12"></polyline>
+          </svg>
+          <span class="nav-label">Atlas Interativo Dois Carneiros</span>
+        </button>
 
-      <button
-        id="nav-dois-carneiros"
-        class="nav-btn"
-        type="button"
-        role="tab"
-        aria-selected="false"
-        data-tab="tab-mapa"
-        data-community="dois-carneiros"
-        data-index="2"
-      >
-        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 21s-6.5-5.8-6.5-11.2a6.5 6.5 0 1 1 13 0C18.5 15.2 12 21 12 21z"></path>
-          <circle cx="12" cy="9.8" r="2.2"></circle>
-        </svg>
-        <span class="nav-label">Dois Carneiros - Jaboatão</span>
-      </button>
+        <button
+          id="nav-btn-planos"
+          class="nav-btn"
+          type="button"
+          data-nav-mode="planos"
+          data-index="2"
+        >
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path>
+            <rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect>
+            <path d="M9 14l2 2 4-4"></path>
+          </svg>
+          <span class="nav-label">Planos de Ação</span>
+        </button>
+      </div>
+
+      <!-- Estado 2 (Morfing): Seleção de Comunidades da Rede + Botão Voltar Laranja na Borda Esquerda -->
+      <div id="nav-rede-view" class="nav-morph-stage nav-rede-view" aria-hidden="true">
+        <button
+          id="btn-nav-morph-back"
+          class="nav-morph-back-btn"
+          type="button"
+          title="Voltar ao menu principal"
+          aria-label="Voltar ao menu principal da barra"
+        >
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#ffffff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="19" y1="12" x2="5" y2="12"></line>
+            <polyline points="12 19 5 12 12 5"></polyline>
+          </svg>
+        </button>
+
+        <div id="nav-rede-communities-list" class="nav-rede-scroll" role="tablist" aria-label="Selecionar comunidade da Rede">
+          <!-- Populado dinamicamente por app.js (Jardim Uchôa, Nova Descoberta e futuras adições) -->
+        </div>
+      </div>
     </nav>
   </div>
 

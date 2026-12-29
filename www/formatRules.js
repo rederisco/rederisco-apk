@@ -552,6 +552,72 @@
           ]
         }
       }
+    },
+    "padrao": {
+      defaultTheme: "categoria_padrao",
+      themes: {
+        categoria_padrao: {
+          id: "categoria_padrao",
+          label: "Categoria / Camada",
+          rules: [
+            {
+              id: "gen_inundacao",
+              color: "#1e88e5",
+              iconPath: ICONS.floodMedium,
+              label: "Inundação / Alagamento",
+              shortLabel: "Inundação / Alagamento",
+              match: function (p) {
+                const t = normalizeText(p.categoria || "");
+                return t.includes("inund") || t.includes("alag");
+              }
+            },
+            {
+              id: "gen_deslizamento",
+              color: "#c0392b",
+              iconPath: ICONS.floodHigh,
+              label: "Deslizamento",
+              shortLabel: "Deslizamento",
+              match: function (p) {
+                const t = normalizeText(p.categoria || "");
+                return t.includes("desliz");
+              }
+            },
+            {
+              id: "gen_problemas",
+              color: "#d93025",
+              iconPath: ICONS.alert,
+              label: "Problemas e Riscos",
+              shortLabel: "Problemas e Riscos",
+              match: function (p) {
+                const t = normalizeText(p.categoria || p.tipo_observacao || "");
+                return t.includes("problema") || t.includes("risco");
+              }
+            },
+            {
+              id: "gen_potencialidades",
+              color: "#27ae60",
+              iconPath: ICONS.homeStar,
+              label: "Potencialidades",
+              shortLabel: "Potencialidades",
+              match: function (p) {
+                const t = normalizeText(p.categoria || p.tipo_observacao || "");
+                return t.includes("potencial");
+              }
+            },
+            {
+              id: "gen_demandas",
+              color: "#e91e63",
+              iconPath: ICONS.heart,
+              label: "Demandas",
+              shortLabel: "Demandas",
+              match: function (p) {
+                const t = normalizeText(p.categoria || p.tipo_observacao || "");
+                return t.includes("demanda");
+              }
+            }
+          ]
+        }
+      }
     }
   };
 
@@ -564,7 +630,7 @@
   };
 
   function getCommunityConfig(communityId) {
-    return COMMUNITY_THEMES[communityId] || COMMUNITY_THEMES["nova-descoberta"];
+    return COMMUNITY_THEMES[communityId] || COMMUNITY_THEMES["padrao"];
   }
 
   function getThemesForCommunity(communityId) {

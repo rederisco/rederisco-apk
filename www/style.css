@@ -3459,7 +3459,7 @@ textarea:focus {
 }
 
 /* ============================================================================
-   DOCK DE NAVEGAÇÃO INFERIOR FLUTUANTE (GLASSMORPHISM) + INDICADOR DESLIZANTE
+   DOCK DE NAVEGAÇÃO INFERIOR FLUTUANTE COM MORFING (GLASSMORPHISM)
    ============================================================================ */
 .bottom-nav {
   position: fixed;
@@ -3467,19 +3467,214 @@ textarea:focus {
   right: 12px;
   bottom: calc(10px + env(safe-area-inset-bottom, 0px));
   height: var(--nav-height);
-  padding: 0 4px;
+  padding: 0;
   background: var(--glass-bg);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--glass-border);
   border-radius: 20px;
-  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.15);
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
   z-index: 900;
   overflow: hidden;
   will-change: transform;
   animation: navSlideUp 0.48s var(--ease-fluid) both;
+}
+
+.nav-morph-stage {
+  position: absolute;
+  inset: 0;
+  transition: opacity 0.28s var(--ease-fluid), transform 0.34s var(--ease-fluid), visibility 0.28s ease;
+}
+
+.nav-main-view {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 0 4px;
+  opacity: 1;
+  transform: translateX(0) scale(1);
+  visibility: visible;
+}
+
+.bottom-nav.morphed .nav-main-view {
+  opacity: 0;
+  transform: translateX(-18px) scale(0.96);
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.nav-rede-view {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  opacity: 0;
+  transform: translateX(22px) scale(0.97);
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.bottom-nav.morphed .nav-rede-view {
+  opacity: 1;
+  transform: translateX(0) scale(1);
+  pointer-events: auto;
+  visibility: visible;
+}
+
+/* Botão Voltar estilizado no canto esquerdo da barra (todo laranja #E67E22 + setinha branca) */
+.nav-morph-back-btn {
+  flex-shrink: 0;
+  width: 54px;
+  height: 100%;
+  border: none;
+  border-radius: 19px 14px 14px 19px;
+  background: #e67e22;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 2px 0 12px rgba(230, 126, 34, 0.35);
+  transition: background-color 0.16s ease, transform 0.14s var(--ease-fluid);
+}
+
+.nav-morph-back-btn:hover {
+  background: #d35400;
+}
+
+.nav-morph-back-btn:active {
+  transform: scale(0.94);
+}
+
+.nav-rede-scroll {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.nav-rede-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.nav-rede-pill {
+  flex: 1 0 auto;
+  min-width: 112px;
+  height: 100%;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: rgba(255, 255, 255, 0.72);
+  color: #1e293b;
+  border-radius: 14px;
+  padding: 4px 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.12s var(--ease-fluid);
+}
+
+.nav-rede-pill:active {
+  transform: scale(0.95);
+}
+
+.nav-rede-pill.active {
+  background: rgba(230, 126, 34, 0.16);
+  border-color: #e67e22;
+  color: #c2410c;
+  box-shadow: 0 2px 8px rgba(230, 126, 34, 0.18);
+}
+
+.nav-rede-pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #94a3b8;
+  flex-shrink: 0;
+}
+
+.nav-rede-pill.active .nav-rede-pill-dot {
+  background: #e67e22;
+}
+
+/* Tela Planos de Ação Comunitário (Em desenvolvimento) */
+.planos-dev-card {
+  text-align: center;
+}
+
+.planos-dev-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 18px 8px 10px;
+  gap: 12px;
+}
+
+.planos-dev-icon {
+  width: 76px;
+  height: 76px;
+  border-radius: 22px;
+  background: linear-gradient(135deg, rgba(230, 126, 34, 0.16), rgba(211, 84, 0, 0.08));
+  border: 1px solid rgba(230, 126, 34, 0.3);
+  color: #d35400;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.planos-dev-badge {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  background: #fff7ed;
+  color: #c2410c;
+  border: 1px solid #fed7aa;
+}
+
+.planos-dev-hero h2 {
+  margin: 0;
+  font-size: 1.24rem;
+  color: #0f172a;
+}
+
+.planos-dev-text {
+  margin: 0;
+  max-width: 460px;
+  font-size: 0.94rem;
+  line-height: 1.6;
+  color: #475569;
+}
+
+.req-star {
+  color: #dc2626;
+  font-weight: 800;
+}
+
+.form-text-input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border);
+  font-size: 0.92rem;
+  color: var(--text);
+  background: #ffffff;
+  font-family: inherit;
+}
+
+.form-text-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(230, 126, 34, 0.16);
 }
 
 @keyframes navSlideUp {

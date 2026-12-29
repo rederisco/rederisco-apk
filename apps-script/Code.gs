@@ -14,7 +14,29 @@ const SHEET_NAME = "Ocorrencias";
 const CONFIRMATIONS_SHEET_NAME = "Confirmacoes";
 const AUDIT_LOG_SHEET_NAME = "AuditLog";
 const RESEARCHERS_SHEET_NAME = "Pesquisadores";
+const COMMUNITIES_SHEET_NAME = "Comunidades";
 const BACKUP_FOLDER_NAME = "RedeRisco_Backups";
+
+const COMMUNITIES_HEADERS = [
+  "id",
+  "nome",
+  "nome_curto",
+  "municipio",
+  "rpa_bairro",
+  "secao",
+  "center_lat",
+  "center_lng",
+  "zoom",
+  "min_lat",
+  "max_lat",
+  "min_lng",
+  "max_lng",
+  "kml_url",
+  "metricas_pills",
+  "resumo_texto",
+  "ativo",
+  "criado_em"
+];
 
 const RESEARCHERS_HEADERS = [
   "Login",
@@ -62,6 +84,7 @@ const ALLOWED_CATEGORIES = [
   "Inundação",
   "Alagamento",
   "Problema/Risco",
+  "Problemas/Riscos",
   "Problemas e Riscos",
   "Potencialidade",
   "Potencialidades",
@@ -207,14 +230,15 @@ function isWithinCommunityBounds_(lat, lng, communityKey) {
   const lngNum = Number(lng);
   if (!isFinite(latNum) || !isFinite(lngNum)) return false;
 
-  if (communityKey && COMMUNITY_BOUNDS[communityKey]) {
-    const b = COMMUNITY_BOUNDS[communityKey];
+  const allBounds = getMergedCommunityBounds_();
+  if (communityKey && allBounds[communityKey]) {
+    const b = allBounds[communityKey];
     return latNum >= b.minLat && latNum <= b.maxLat && lngNum >= b.minLng && lngNum <= b.maxLng;
   }
 
-  const keys = Object.keys(COMMUNITY_BOUNDS);
+  const keys = Object.keys(allBounds);
   for (let i = 0; i < keys.length; i++) {
-    const b = COMMUNITY_BOUNDS[keys[i]];
+    const b = allBounds[keys[i]];
     if (latNum >= b.minLat && latNum <= b.maxLat && lngNum >= b.minLng && lngNum <= b.maxLng) {
       return true;
     }
@@ -230,9 +254,15 @@ function doGet() {
     const sheet = getOrCreateSheet_();
     const values = sheet.getDataRange().getValues();
     const confirmCounts = getConfirmationCountsMap_();
+    const comunidadesAtivas = listCommunitiesSafe_(true);
 
     if (values.length <= 1) {
-      return jsonResponse_({ status: "ok", data: [], confirmacoes: confirmCounts });
+      return jsonResponse_({
+        status: "ok",
+        data: [],
+        confirmacoes: confirmCounts,
+        comunidades: comunidadesAtivas
+      });
     }
 
     const headers = values[0];
@@ -259,7 +289,12 @@ function doGet() {
       points.push(item);
     }
 
-    return jsonResponse_({ status: "ok", data: points, confirmacoes: confirmCounts });
+    return jsonResponse_({
+      status: "ok",
+      data: points,
+      confirmacoes: confirmCounts,
+      comunidades: comunidadesAtivas
+    });
   } catch (err) {
     Logger.log("Erro em doGet: " + String(err));
     return jsonResponse_({ status: "error", message: "Não foi possível carregar os registros." });
@@ -337,7 +372,10 @@ function doPost(e) {
       data.action === "admin_bulk_import" ||
       data.action === "admin_run_backup" ||
       data.action === "admin_setup_backup_trigger" ||
-      data.action === "admin_manage_researcher"
+      data.action === "admin_manage_researcher" ||
+      data.action === "admin_save_community" ||
+      data.action === "admin_toggle_community" ||
+      data.action === "admin_create_point"
     ) {
       verifyAdminTokenOrThrow_(data.admin_token);
       if (data.action === "admin_auth") {
@@ -365,6 +403,15 @@ function doPost(e) {
       if (data.action === "admin_manage_researcher") {
         return handleAdminManageResearcher_(data);
       }
+      if (data.action === "admin_save_community") {
+        return handleAdminSaveCommunity_(data);
+      }
+      if (data.action === "admin_toggle_community") {
+        return handleAdminToggleCommunity_(data);
+      }
+      if (data.action === "admin_create_point") {
+        return handleAdminCreatePoint_(data);
+      }
     }
 
     // Ação de Validação Comunitária ("Eu confirmo")
@@ -377,15 +424,24 @@ function doPost(e) {
     enforceRateLimit_("registrar", deviceId);
     lock.waitLock(10000);
 
-    const rawCategoria = String(data.categoria || "Outro").trim();
-    const categoria = ALLOWED_CATEGORIES.indexOf(rawCategoria) >= 0 ? rawCategoria : "Outro";
-    const comunidadeRaw = String(data.comunidade || "Nova Descoberta - Recife").trim();
-    const comunidade = ALLOWED_COMMUNITIES.indexOf(comunidadeRaw) >= 0 ? comunidadeRaw : "Nova Descoberta - Recife";
-    const communityKey = normalizeCommunityKey_(comunidade);
+    const rawCategoria = String(data.categoria || "").trim();
+    if (!rawCategoria || ALLOWED_CATEGORIES.indexOf(rawCategoria) < 0) {
+      throw new Error("VALIDATION: Selecione uma categoria válida da coleta padronizada.");
+    }
+    const categoria = rawCategoria;
+    const comunidadeRaw = String(data.comunidade || "").trim();
+    const comunidade = resolveAllowedCommunityName_(comunidadeRaw);
+    const communityKey = normalizeCommunityKey_(data.comunidade_id || comunidade);
 
     const alturaAgua = sanitizeSheetCell_(data.altura_agua || "", 120);
     const endereco = sanitizeSheetCell_(data.endereco || "", 260);
     const descricao = sanitizeSheetCell_(data.descricao || "", 1000);
+    if (descricao.length < 5) {
+      throw new Error("VALIDATION: Informe uma descrição padronizada (mínimo 5 caracteres).");
+    }
+    if ((categoria === "Inundação" || categoria === "Alagamento") && !alturaAgua) {
+      throw new Error("VALIDATION: Informe a altura máxima da água para ocorrências de Inundação/Alagamento.");
+    }
     const precisaoNum =
       data.precisao !== undefined && data.precisao !== null && data.precisao !== ""
         ? Number(data.precisao)
@@ -800,7 +856,7 @@ function getConfirmationCountsMap_() {
 function handleCommunityConfirmation_(data, deviceId, deviceType) {
   const pontoId = sanitizeSheetCell_(data.ponto_id || "", 80);
   const comunidadeRaw = String(data.comunidade || "").trim();
-  const comunidade = ALLOWED_COMMUNITIES.indexOf(comunidadeRaw) >= 0 ? comunidadeRaw : "Comunidade";
+  const comunidade = resolveAllowedCommunityName_(comunidadeRaw || "Comunidade");
   const timestamp = new Date().toISOString();
 
   if (!pontoId || !deviceId) {
@@ -1053,6 +1109,7 @@ function handleAdminList_() {
 
   const lastBackupInfo = getLastBackupMetadata_();
   const researchersList = listResearchersSafe_();
+  const communitiesList = listCommunitiesSafe_(false);
 
   return jsonResponse_({
     status: "ok",
@@ -1060,7 +1117,8 @@ function handleAdminList_() {
     confirmacoes: confirmCounts,
     audit_log: auditRows,
     backup_info: lastBackupInfo,
-    pesquisadores: researchersList
+    pesquisadores: researchersList,
+    comunidades: communitiesList
   });
 }
 
@@ -1612,465 +1670,261 @@ function handleAdminUpdateCoords_(data) {
   throw new Error("VALIDATION: Ponto não encontrado na planilha.");
 }
 
-/**
- * Importação em lote (exclusiva do Admin) para popular a aba Ocorrencias
- * sem duplicar IDs já existentes.
- */
-function handleAdminBulkImport_(data) {
-  const incoming = Array.isArray(data.points) ? data.points : [];
-  if (incoming.length === 0) {
-    throw new Error("VALIDATION: Nenhum ponto enviado para importação.");
-  }
-  if (incoming.length > 500) {
-    throw new Error("VALIDATION: Envie no máximo 500 pontos por lote.");
-  }
-
-  const sheet = getOrCreateSheet_();
-  const existingValues = sheet.getDataRange().getValues();
-  const existingIds = {};
-  if (existingValues.length > 1) {
-    const idxId = existingValues[0].indexOf("id");
-    for (let i = 1; i < existingValues.length; i++) {
-      const idVal = idxId >= 0 ? String(existingValues[i][idxId] || "").trim() : "";
-      if (idVal) existingIds[idVal] = true;
-    }
-  }
-
-  const rowsToInsert = [];
-  let skipped = 0;
-
-  for (let i = 0; i < incoming.length; i++) {
-    const pt = incoming[i] || {};
-    const id = sanitizeSheetCell_(pt.id || Utilities.getUuid(), 80);
-    if (existingIds[id]) {
-      skipped += 1;
-      continue;
-    }
-    existingIds[id] = true;
-
-    const lat = pt.latitude !== null && pt.latitude !== undefined && pt.latitude !== "" ? Number(pt.latitude) : "";
-    const lng = pt.longitude !== null && pt.longitude !== undefined && pt.longitude !== "" ? Number(pt.longitude) : "";
-    const statusRaw = String(pt.status_ciclo || "Registrado").trim();
-    const statusCiclo = ALLOWED_LIFECYCLE_STATUSES.indexOf(statusRaw) >= 0 ? statusRaw : "Registrado";
-
-    rowsToInsert.push([
-      id,
-      sanitizeSheetCell_(pt.data_hora || new Date().toISOString(), 60),
-      sanitizeSheetCell_(pt.comunidade || "", 80),
-      sanitizeSheetCell_(pt.categoria || "Outro", 100),
-      sanitizeSheetCell_(pt.altura_agua || "", 120),
-      sanitizeSheetCell_(pt.endereco || "", 260),
-      sanitizeSheetCell_(pt.descricao || "", 1000),
-      lat !== "" && isFinite(lat) ? lat : "",
-      lng !== "" && isFinite(lng) ? lng : "",
-      "",
-      sanitizeSheetCell_(pt.geo_status || (lat !== "" && lng !== "" ? "VALIDADO_AUTO" : "REVISAO_MANUAL"), 40),
-      statusCiclo,
-      sanitizeSheetCell_(pt.foto_url || "", 500),
-      "",
-      "IMPORT_ADMIN",
-      "Admin"
-    ]);
-  }
-
-  if (rowsToInsert.length > 0) {
-    const startRow = sheet.getLastRow() + 1;
-    sheet.getRange(startRow, 1, rowsToInsert.length, HEADERS.length).setValues(rowsToInsert);
-    appendAuditLog_("IMPORTACAO_LOTE", "BATCH", "0", String(rowsToInsert.length) + " pts", "Base inicial importada via Dashboard Admin");
-  }
-
-  return jsonResponse_({
-    status: "ok",
-    inserted: rowsToInsert.length,
-    skipped: skipped,
-    total_sheet: sheet.getLastRow() - 1
-  });
-}
-
 // ============================================================================
-// ROTINA AUTOMATIZADA DE BACKUP PRIVADO NO GOOGLE DRIVE (ROTAÇÃO DE 30 DIAS)
+// GESTÃO AUTOMATIZADA DE COMUNIDADES (ABA "Comunidades") + NOVO PONTO ADMIN
 // ============================================================================
-function getOrCreateBackupFolder_() {
-  const folders = DriveApp.getFoldersByName(BACKUP_FOLDER_NAME);
-  if (folders.hasNext()) return folders.next();
-  const created = DriveApp.createFolder(BACKUP_FOLDER_NAME);
-  // Mantém a pasta estritamente privada (nunca pública)
-  try {
-    created.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
-  } catch (_) {}
-  return created;
-}
-
-function getLastBackupMetadata_() {
-  try {
-    const props = PropertiesService.getScriptProperties();
-    return {
-      last_backup_at: props.getProperty("LAST_BACKUP_AT") || "",
-      last_backup_file: props.getProperty("LAST_BACKUP_FILE") || "",
-      daily_trigger_active: hasDailyBackupTrigger_()
-    };
-  } catch (_) {
-    return { last_backup_at: "", last_backup_file: "", daily_trigger_active: false };
-  }
-}
-
-function hasDailyBackupTrigger_() {
-  try {
-    const triggers = ScriptApp.getProjectTriggers();
-    for (let i = 0; i < triggers.length; i++) {
-      if (triggers[i].getHandlerFunction() === "scheduledDailyBackup") {
-        return true;
-      }
-    }
-  } catch (_) {}
-  return false;
-}
-
-/**
- * Handler público para o Trigger agendado diariamente às 03h.
- */
-function scheduledDailyBackup() {
-  runAutomatedBackup_("AGENDADO_DIARIO");
-}
-
-function setupDailyBackupTrigger_() {
-  const existing = ScriptApp.getProjectTriggers();
-  for (let i = 0; i < existing.length; i++) {
-    if (existing[i].getHandlerFunction() === "scheduledDailyBackup") {
-      ScriptApp.deleteTrigger(existing[i]);
-    }
-  }
-  ScriptApp.newTrigger("scheduledDailyBackup")
-    .timeBased()
-    .everyDays(1)
-    .atHour(3)
-    .create();
-
-  appendAuditLog_("BACKUP_AGENDADO", "SYSTEM", "", "Diário às 03h", "Rotação automática de " + MAX_BACKUPS_TO_KEEP + " snapshots");
-  return {
-    status: "ok",
-    daily_trigger_active: true,
-    message: "Backup automático diário ativado (03h, retenção de " + MAX_BACKUPS_TO_KEEP + " arquivos)."
-  };
-}
-
-function runAutomatedBackup_(originLabel) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  if (!ss) throw new Error("Planilha não vinculada ao Apps Script.");
-
-  const dumpSheet = function (name) {
-    const sh = ss.getSheetByName(name);
-    if (!sh || sh.getLastRow() === 0) return [];
-    const vals = sh.getDataRange().getValues();
-    const hdrs = vals[0];
-    const out = [];
-    for (let i = 1; i < vals.length; i++) {
-      const obj = {};
-      for (let c = 0; c < hdrs.length; c++) {
-        obj[String(hdrs[c] || "col_" + c)] = vals[i][c];
-      }
-      out.push(obj);
-    }
-    return out;
-  };
-
-  const nowIso = new Date().toISOString();
-  const snapshot = {
-    generated_at: nowIso,
-    origin: originLabel || "MANUAL",
-    ocorrencias: dumpSheet(SHEET_NAME),
-    confirmacoes: dumpSheet(CONFIRMATIONS_SHEET_NAME),
-    audit_log: dumpSheet(AUDIT_LOG_SHEET_NAME)
-  };
-
-  const folder = getOrCreateBackupFolder_();
-  const safeStamp = nowIso.replace(/[:.]/g, "-").slice(0, 19);
-  const fileName = "rederisco-backup-" + safeStamp + ".json";
-  const file = folder.createFile(fileName, JSON.stringify(snapshot, null, 2), MimeType.PLAIN_TEXT);
-
-  // Rotação automática: mantém apenas os últimos MAX_BACKUPS_TO_KEEP arquivos
-  const files = [];
-  const it = folder.getFiles();
-  while (it.hasNext()) {
-    const f = it.next();
-    if (f.getName().indexOf("rederisco-backup-") === 0) {
-      files.push({ file: f, created: f.getDateCreated().getTime() });
-    }
-  }
-  files.sort(function (a, b) { return b.created - a.created; });
-  let pruned = 0;
-  for (let i = MAX_BACKUPS_TO_KEEP; i < files.length; i++) {
-    files[i].file.setTrashed(true);
-    pruned += 1;
-  }
-
-  const props = PropertiesService.getScriptProperties();
-  props.setProperty("LAST_BACKUP_AT", nowIso);
-  props.setProperty("LAST_BACKUP_FILE", fileName);
-
-  appendAuditLog_(
-    "BACKUP_DRIVE",
-    file.getId(),
-    originLabel || "MANUAL",
-    fileName,
-    snapshot.ocorrencias.length + " ocorrências, " + snapshot.confirmacoes.length + " confirmações"
-  );
-
-  return {
-    status: "ok",
-    file_name: fileName,
-    generated_at: nowIso,
-    counts: {
-      ocorrencias: snapshot.ocorrencias.length,
-      confirmacoes: snapshot.confirmacoes.length
-    },
-    pruned_old_backups: pruned
-  };
-}
-
-// ============================================================================
-// PERFIS NOMINAIS, INSCRIÇÃO COM HASH SHA-256 E GESTÃO DE PESQUISADORES
-// Aba "Pesquisadores": Login | Senha_Hash | Salt | Nome | Cargo | Ativo | Validade | Criado_Em
-// ============================================================================
-function sha256Hex_(input) {
-  const bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(input || ""), Utilities.Charset.UTF_8);
-  return bytes
-    .map(function (b) {
-      const v = b < 0 ? b + 256 : b;
-      return (v < 16 ? "0" : "") + v.toString(16);
-    })
-    .join("");
-}
-
-function getOrCreateResearchersSheet_() {
+function getOrCreateCommunitiesSheet_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) return null;
-  let sheet = ss.getSheetByName(RESEARCHERS_SHEET_NAME);
+  let sheet = ss.getSheetByName(COMMUNITIES_SHEET_NAME);
   if (!sheet) {
-    sheet = ss.insertSheet(RESEARCHERS_SHEET_NAME);
-    sheet.appendRow(RESEARCHERS_HEADERS);
-    sheet.getRange(1, 1, 1, RESEARCHERS_HEADERS.length).setFontWeight("bold");
+    sheet = ss.insertSheet(COMMUNITIES_SHEET_NAME);
+    sheet.appendRow(COMMUNITIES_HEADERS);
+    sheet.getRange(1, 1, 1, COMMUNITIES_HEADERS.length).setFontWeight("bold");
   }
   return sheet;
 }
 
-function listResearchersSafe_() {
+function listCommunitiesSafe_(onlyActive) {
   const out = [];
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const sheet = ss && ss.getSheetByName(RESEARCHERS_SHEET_NAME);
+    const sheet = ss && ss.getSheetByName(COMMUNITIES_SHEET_NAME);
     if (!sheet || sheet.getLastRow() <= 1) return out;
     const values = sheet.getDataRange().getValues();
     const headers = values[0];
-    const idxLogin = headers.indexOf("Login");
-    const idxNome = headers.indexOf("Nome");
-    const idxCargo = headers.indexOf("Cargo");
-    const idxAtivo = headers.indexOf("Ativo");
-    const idxVal = headers.indexOf("Validade");
-    const idxCriado = headers.indexOf("Criado_Em");
-
     for (let i = 1; i < values.length; i++) {
-      const login = idxLogin >= 0 ? String(values[i][idxLogin] || "").trim() : "";
-      if (!login) continue;
+      const row = values[i];
+      if (!row || row.every((c) => c === "" || c === null)) continue;
+      const obj = {};
+      for (let c = 0; c < headers.length; c++) {
+        obj[String(headers[c] || "")] = row[c];
+      }
+      const ativo = String(obj.ativo || "SIM").trim().toUpperCase();
+      if (onlyActive && ativo !== "SIM" && ativo !== "TRUE" && ativo !== "1") continue;
+      if (!obj.id || !obj.nome) continue;
       out.push({
-        login: login,
-        nome: idxNome >= 0 ? String(values[i][idxNome] || "").trim() : "",
-        cargo: idxCargo >= 0 ? String(values[i][idxCargo] || "").trim() : "",
-        ativo: idxAtivo >= 0 ? String(values[i][idxAtivo] || "PENDENTE").trim() : "PENDENTE",
-        validade: idxVal >= 0 && values[i][idxVal] ? String(values[i][idxVal]).slice(0, 10) : "",
-        criado_em: idxCriado >= 0 ? String(values[i][idxCriado] || "") : ""
+        id: String(obj.id).trim(),
+        nome: String(obj.nome).trim(),
+        nome_curto: String(obj.nome_curto || obj.nome).trim(),
+        municipio: String(obj.municipio || "Recife").trim(),
+        rpa_bairro: String(obj.rpa_bairro || "").trim(),
+        secao: String(obj.secao || "rede").trim().toLowerCase(),
+        center_lat: Number(obj.center_lat),
+        center_lng: Number(obj.center_lng),
+        zoom: Number(obj.zoom) || 15,
+        min_lat: obj.min_lat !== "" ? Number(obj.min_lat) : null,
+        max_lat: obj.max_lat !== "" ? Number(obj.max_lat) : null,
+        min_lng: obj.min_lng !== "" ? Number(obj.min_lng) : null,
+        max_lng: obj.max_lng !== "" ? Number(obj.max_lng) : null,
+        kml_url: String(obj.kml_url || "").trim(),
+        metricas_pills: String(obj.metricas_pills || "").trim(),
+        resumo_texto: String(obj.resumo_texto || "").trim(),
+        ativo: ativo,
+        criado_em: String(obj.criado_em || "")
       });
     }
   } catch (err) {
-    Logger.log("Erro listResearchersSafe_: " + String(err));
+    Logger.log("Erro listCommunitiesSafe_: " + String(err));
   }
   return out;
 }
 
-function handleResearcherRegister_(data) {
-  const login = String(data.login || "").trim().toLowerCase();
-  const senha = String(data.senha || "");
-  const nome = sanitizeSheetCell_(data.nome || "", 80);
-  const cargo = sanitizeSheetCell_(data.cargo || "Pesquisador GEOTEC", 80);
-  const validade = sanitizeSheetCell_(data.validade || "", 20);
-
-  if (!/^[a-z0-9._-]{3,30}$/.test(login)) {
-    throw new Error("VALIDATION: O login deve ter de 3 a 30 caracteres (letras, números, ponto, traço ou _).");
-  }
-  if (senha.length < 6 || senha.length > 100) {
-    throw new Error("VALIDATION: A senha deve ter pelo menos 6 caracteres.");
-  }
-  if (nome.length < 2) {
-    throw new Error("VALIDATION: Informe o nome completo do pesquisador.");
-  }
-
-  const sheet = getOrCreateResearchersSheet_();
-  const values = sheet.getDataRange().getValues();
-  const idxLogin = values[0].indexOf("Login");
-  for (let i = 1; i < values.length; i++) {
-    const existing = idxLogin >= 0 ? String(values[i][idxLogin] || "").trim().toLowerCase() : "";
-    if (existing === login) {
-      throw new Error("VALIDATION: Este login já está cadastrado. Escolha outro login.");
-    }
-  }
-
-  const salt = Utilities.getUuid().replace(/-/g, "").slice(0, 16);
-  const hash = sha256Hex_(salt + ":" + senha);
-  const nowIso = new Date().toISOString();
-
-  // Como foi validado com ADMIN_TOKEN, o cadastro já entra ATIVO ("SIM") com validade permanente
-  sheet.appendRow([
-    sanitizeSheetCell_(login, 30),
-    hash,
-    salt,
-    nome,
-    cargo,
-    "SIM",
-    "PERMANENTE",
-    nowIso
-  ]);
-
-  appendAuditLog_("PESQUISADOR_CADASTRADO", nome, login, "SIM", cargo + " • Acesso permanente");
-
-  return jsonResponse_({
-    status: "ok",
-    registered: true,
-    login: login,
-    nome: nome,
-    cargo: cargo,
-    message: "Pesquisador cadastrado e ativado com sucesso! Já pode entrar com login e senha."
+function getMergedCommunityBounds_() {
+  const merged = {};
+  Object.keys(COMMUNITY_BOUNDS).forEach(function (k) {
+    merged[k] = COMMUNITY_BOUNDS[k];
   });
-}
-
-function handleAdminManageResearcher_(data) {
-  const sub = String(data.subaction || "").trim();
-  const login = String(data.login || "").trim().toLowerCase();
-  const sheet = getOrCreateResearchersSheet_();
-
-  if (sub === "create") {
-    const senha = String(data.senha || "");
-    const nome = sanitizeSheetCell_(data.nome || "", 80);
-    const cargo = sanitizeSheetCell_(data.cargo || "Pesquisador GEOTEC", 80);
-    const validade = sanitizeSheetCell_(data.validade || "", 20);
-    if (!/^[a-z0-9._-]{3,30}$/.test(login) || senha.length < 6 || nome.length < 2) {
-      throw new Error("VALIDATION: Preencha login (3+ chars), nome e senha (6+ chars).");
-    }
-    const vals = sheet.getDataRange().getValues();
-    const idxLogin = vals[0].indexOf("Login");
-    for (let i = 1; i < vals.length; i++) {
-      if (String(vals[i][idxLogin] || "").trim().toLowerCase() === login) {
-        throw new Error("VALIDATION: Login já existe.");
-      }
-    }
-    const salt = Utilities.getUuid().replace(/-/g, "").slice(0, 16);
-    const hash = sha256Hex_(salt + ":" + senha);
-    sheet.appendRow([login, hash, salt, nome, cargo, "SIM", validade, new Date().toISOString()]);
-    appendAuditLog_("PESQUISADOR_CRIADO", nome, login, "SIM", validade || "Sem validade");
-    return jsonResponse_({ status: "ok", pesquisadores: listResearchersSafe_() });
-  }
-
-  if (!login) throw new Error("VALIDATION: Informe o login do pesquisador.");
-
-  const values = sheet.getDataRange().getValues();
-  const headers = values[0];
-  const idxLogin = headers.indexOf("Login");
-  const idxAtivo = headers.indexOf("Ativo");
-  const idxVal = headers.indexOf("Validade");
-  const idxNome = headers.indexOf("Nome");
-
-  for (let i = 1; i < values.length; i++) {
-    if (String(values[i][idxLogin] || "").trim().toLowerCase() === login) {
-      const nome = idxNome >= 0 ? String(values[i][idxNome] || login) : login;
-      const prev = idxAtivo >= 0 ? String(values[i][idxAtivo] || "") : "";
-
-      if (sub === "approve") {
-        sheet.getRange(i + 1, idxAtivo + 1).setValue("SIM");
-        appendAuditLog_("PESQUISADOR_APROVADO", nome, prev, "SIM", "Login: " + login);
-      } else if (sub === "disable") {
-        sheet.getRange(i + 1, idxAtivo + 1).setValue("NAO");
-        appendAuditLog_("PESQUISADOR_DESATIVADO", nome, prev, "NAO", "Login: " + login);
-      } else if (sub === "validity") {
-        const novaVal = sanitizeSheetCell_(data.validade || "", 20);
-        sheet.getRange(i + 1, idxVal + 1).setValue(novaVal);
-        appendAuditLog_("PESQUISADOR_VALIDADE", nome, String(values[i][idxVal] || ""), novaVal || "Sem limite", "Login: " + login);
-      } else {
-        throw new Error("VALIDATION: Subação inválida.");
-      }
-      return jsonResponse_({ status: "ok", pesquisadores: listResearchersSafe_() });
-    }
-  }
-
-  throw new Error("VALIDATION: Pesquisador não encontrado.");
-}
-
-function verifyResearcherOrAdminToken_(rawSecret, rawLogin) {
-  const provided = String(rawSecret || "").trim();
-  const providedLogin = String(rawLogin || "").trim().toLowerCase();
-  if (!provided) {
-    throw new Error("VALIDATION: Informe sua senha ou ADMIN_TOKEN.");
-  }
-
-  const cache = CacheService.getScriptCache();
-  const failKey = "researcher_auth_failures";
-  const fails = Number(cache.get(failKey) || 0);
-  if (fails >= MAX_ADMIN_AUTH_FAILURES) {
-    throw new Error("VALIDATION: Acesso temporariamente bloqueado por excesso de tentativas. Aguarde 15 minutos.");
-  }
-
-  // 1. Aceita o ADMIN_TOKEN configurado nas Propriedades do Script
-  const adminToken = getConfigProperty_("ADMIN_TOKEN", "");
-  if (adminToken && safeEqual_(provided, adminToken)) {
-    cache.remove(failKey);
-    const adminName = getConfigProperty_("ADMIN_NAME", "Coordenação");
-    return { nome: adminName, cargo: "Coordenação GEOTEC", login: "admin", is_admin: true };
-  }
-
-  // 2. Valida na aba Pesquisadores (Login + Senha SHA-256 com Salt, Ativo = SIM e Validade)
-  const sheet = getOrCreateResearchersSheet_();
-  if (sheet && sheet.getLastRow() > 1) {
-    const values = sheet.getDataRange().getValues();
-    const headers = values[0];
-    const idxLogin = headers.indexOf("Login");
-    const idxHash = headers.indexOf("Senha_Hash");
-    const idxSalt = headers.indexOf("Salt");
-    const idxNome = headers.indexOf("Nome");
-    const idxCargo = headers.indexOf("Cargo");
-    const idxAtivo = headers.indexOf("Ativo");
-    const idxValidade = headers.indexOf("Validade");
-
-    const nowMs = Date.now();
-    for (let i = 1; i < values.length; i++) {
-      const rowLogin = idxLogin >= 0 ? String(values[i][idxLogin] || "").trim().toLowerCase() : "";
-      if (!rowLogin) continue;
-      if (providedLogin && rowLogin !== providedLogin) continue;
-
-      const rowHash = idxHash >= 0 ? String(values[i][idxHash] || "").trim() : "";
-      const rowSalt = idxSalt >= 0 ? String(values[i][idxSalt] || "").trim() : "";
-      const computed = sha256Hex_(rowSalt + ":" + provided);
-
-      if (!rowHash || !safeEqual_(computed, rowHash)) {
-        if (providedLogin) break;
-        continue;
-      }
-
-      const ativoStr = idxAtivo >= 0 ? String(values[i][idxAtivo] || "PENDENTE").trim().toUpperCase() : "PENDENTE";
-      if (ativoStr === "PENDENTE") {
-        throw new Error("VALIDATION: Sua inscrição ainda aguarda aprovação da coordenação no Dashboard Privado.");
-      }
-      if (ativoStr !== "SIM" && ativoStr !== "TRUE" && ativoStr !== "1") {
-        throw new Error("VALIDATION: Este acesso de pesquisador está desativado.");
-      }
-
-      cache.remove(failKey);
-      return {
-        nome: idxNome >= 0 && values[i][idxNome] ? String(values[i][idxNome]).trim() : rowLogin,
-        cargo: idxCargo >= 0 && values[i][idxCargo] ? String(values[i][idxCargo]).trim() : "Pesquisador GEOTEC",
-        login: rowLogin,
-        is_admin: false
+  const dyn = listCommunitiesSafe_(true);
+  for (let i = 0; i < dyn.length; i++) {
+    const c = dyn[i];
+    if (isFinite(c.min_lat) && isFinite(c.max_lat) && isFinite(c.min_lng) && isFinite(c.max_lng)) {
+      merged[c.id] = { minLat: c.min_lat, maxLat: c.max_lat, minLng: c.min_lng, maxLng: c.max_lng };
+    } else if (isFinite(c.center_lat) && isFinite(c.center_lng)) {
+      merged[c.id] = {
+        minLat: c.center_lat - 0.025,
+        maxLat: c.center_lat + 0.025,
+        minLng: c.center_lng - 0.025,
+        maxLng: c.center_lng + 0.025
       };
     }
   }
+  return merged;
+}
 
-  cache.put(failKey, String(fails + 1), ADMIN_LOCKOUT_SECONDS);
-  throw new Error("VALIDATION: Login ou senha inválidos.");
+function resolveAllowedCommunityName_(rawName) {
+  const s = String(rawName || "").trim();
+  if (ALLOWED_COMMUNITIES.indexOf(s) >= 0) return s;
+  const dyn = listCommunitiesSafe_(true);
+  for (let i = 0; i < dyn.length; i++) {
+    if (dyn[i].nome === s || dyn[i].id === s || dyn[i].nome_curto === s) {
+      return dyn[i].nome;
+    }
+  }
+  return s || "Nova Descoberta - Recife";
+}
+
+function slugifyCommunityId_(text) {
+  return String(text || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+}
+
+function handleAdminSaveCommunity_(data) {
+  const nomeCurto = sanitizeSheetCell_(data.nome_curto || data.nome || "", 80);
+  const municipio = sanitizeSheetCell_(data.municipio || "", 60);
+  const rpaBairro = sanitizeSheetCell_(data.rpa_bairro || "", 80);
+  const secao = String(data.secao || "rede").trim().toLowerCase() === "atlas" ? "atlas" : "rede";
+  const kmlUrl = sanitizeSheetCell_(data.kml_url || "", 500);
+  const metricasPills = sanitizeSheetCell_(data.metricas_pills || "", 300);
+  const resumoTexto = sanitizeSheetCell_(data.resumo_texto || "", 1200);
+
+  if (nomeCurto.length < 2) {
+    throw new Error("VALIDATION: Informe o nome da comunidade.");
+  }
+  if (municipio.length < 2) {
+    throw new Error("VALIDATION: Informe o município (ex.: Recife, Jaboatão).");
+  }
+  if (kmlUrl && !/^https?:\/\//i.test(kmlUrl) && !/^data\//i.test(kmlUrl)) {
+    throw new Error("VALIDATION: O link do KML/GeoJSON deve começar com https:// ou data/.");
+  }
+
+  const centerLat = Number(data.center_lat);
+  const centerLng = Number(data.center_lng);
+  if (!isFinite(centerLat) || !isFinite(centerLng) || centerLat < -90 || centerLat > 90 || centerLng < -180 || centerLng > 180) {
+    throw new Error("VALIDATION: Informe coordenadas centrais (latitude e longitude) válidas.");
+  }
+
+  const zoom = Number(data.zoom) || 15;
+  const minLat = data.min_lat !== "" && data.min_lat !== undefined && isFinite(Number(data.min_lat)) ? Number(data.min_lat) : Number((centerLat - 0.022).toFixed(5));
+  const maxLat = data.max_lat !== "" && data.max_lat !== undefined && isFinite(Number(data.max_lat)) ? Number(data.max_lat) : Number((centerLat + 0.022).toFixed(5));
+  const minLng = data.min_lng !== "" && data.min_lng !== undefined && isFinite(Number(data.min_lng)) ? Number(data.min_lng) : Number((centerLng - 0.022).toFixed(5));
+  const maxLng = data.max_lng !== "" && data.max_lng !== undefined && isFinite(Number(data.max_lng)) ? Number(data.max_lng) : Number((centerLng + 0.022).toFixed(5));
+
+  const id = sanitizeSheetCell_(data.id || slugifyCommunityId_(nomeCurto), 48);
+  const nomeCompleto = sanitizeSheetCell_(data.nome || (nomeCurto + " - " + municipio), 120);
+
+  const sheet = getOrCreateCommunitiesSheet_();
+  const values = sheet.getDataRange().getValues();
+  const headers = values[0];
+  const idxId = headers.indexOf("id");
+  const nowIso = new Date().toISOString();
+
+  const rowValues = [
+    id, nomeCompleto, nomeCurto, municipio, rpaBairro, secao,
+    centerLat, centerLng, zoom, minLat, maxLat, minLng, maxLng,
+    kmlUrl, metricasPills, resumoTexto, "SIM", nowIso
+  ];
+
+  let updated = false;
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][idxId] || "").trim() === id) {
+      sheet.getRange(i + 1, 1, 1, COMMUNITIES_HEADERS.length).setValues([rowValues]);
+      updated = true;
+      break;
+    }
+  }
+  if (!updated) {
+    sheet.appendRow(rowValues);
+  }
+
+  appendAuditLog_(
+    updated ? "COMUNIDADE_ATUALIZADA" : "COMUNIDADE_CADASTRADA",
+    id,
+    secao,
+    nomeCompleto,
+    (rpaBairro ? rpaBairro + " • " : "") + (kmlUrl || "Sem KML")
+  );
+
+  return jsonResponse_({
+    status: "ok",
+    id: id,
+    updated: updated,
+    comunidades: listCommunitiesSafe_(false)
+  });
+}
+
+function handleAdminToggleCommunity_(data) {
+  const id = String(data.id || "").trim();
+  const ativo = String(data.ativo || "SIM").trim().toUpperCase() === "NAO" ? "NAO" : "SIM";
+  if (!id) throw new Error("VALIDATION: Informe o ID da comunidade.");
+
+  const sheet = getOrCreateCommunitiesSheet_();
+  const values = sheet.getDataRange().getValues();
+  const headers = values[0];
+  const idxId = headers.indexOf("id");
+  const idxAtivo = headers.indexOf("ativo");
+
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][idxId] || "").trim() === id) {
+      sheet.getRange(i + 1, idxAtivo + 1).setValue(ativo);
+      appendAuditLog_("COMUNIDADE_STATUS", id, "", ativo, "Alterado via Dashboard Admin");
+      return jsonResponse_({ status: "ok", comunidades: listCommunitiesSafe_(false) });
+    }
+  }
+  throw new Error("VALIDATION: Comunidade não encontrada.");
+}
+
+function handleAdminCreatePoint_(data) {
+  const comunidade = resolveAllowedCommunityName_(data.comunidade || "");
+  const rawCategoria = String(data.categoria || "").trim();
+  if (!rawCategoria || ALLOWED_CATEGORIES.indexOf(rawCategoria) < 0) {
+    throw new Error("VALIDATION: Selecione uma categoria válida.");
+  }
+  const endereco = sanitizeSheetCell_(data.endereco || "", 260);
+  const descricao = sanitizeSheetCell_(data.descricao || "", 1000);
+  const alturaAgua = sanitizeSheetCell_(data.altura_agua || "", 120);
+  const statusRaw = String(data.status_ciclo || "Registrado").trim();
+  const statusCiclo = ALLOWED_LIFECYCLE_STATUSES.indexOf(statusRaw) >= 0 ? statusRaw : "Registrado";
+
+  if (endereco.length < 3) {
+    throw new Error("VALIDATION: Informe o endereço ou ponto de referência (obrigatório).");
+  }
+  if (descricao.length < 5) {
+    throw new Error("VALIDATION: Informe a descrição padronizada da ocorrência (obrigatório).");
+  }
+  if ((rawCategoria === "Inundação" || rawCategoria === "Alagamento") && !alturaAgua) {
+    throw new Error("VALIDATION: Informe a altura máxima da água para Inundação/Alagamento.");
+  }
+
+  const lat = Number(data.latitude);
+  const lng = Number(data.longitude);
+  const hasCoords = isFinite(lat) && isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+  const geoStatus = hasCoords ? "VALIDADO_ADMIN" : "REVISAO_MANUAL";
+
+  const sheet = getOrCreateSheet_();
+  const id = "adm-" + Utilities.getUuid().slice(0, 8);
+  const nowIso = new Date().toISOString();
+
+  sheet.appendRow([
+    id,
+    nowIso,
+    sanitizeSheetCell_(comunidade, 80),
+    sanitizeSheetCell_(rawCategoria, 80),
+    alturaAgua,
+    endereco,
+    descricao,
+    hasCoords ? lat : "",
+    hasCoords ? lng : "",
+    "",
+    geoStatus,
+    statusCiclo,
+    "",
+    "",
+    "ADMIN_FORM",
+    "Admin"
+  ]);
+
+  appendAuditLog_("PONTO_CRIADO_ADMIN", id, comunidade, rawCategoria, endereco);
+
+  return jsonResponse_({
+    status: "ok",
+    id: id,
+    geo_status: geoStatus,
+    status_ciclo: statusCiclo
+  });
 }

@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Compilar APK Debug
+    name: Compilar APK Assinado (Release Persistente)
     runs-on: ubuntu-latest
 
     steps:
@@ -44,23 +44,48 @@ jobs:
       - name: Sincronizar projeto Capacitor Android
         run: npx cap sync android
 
-      - name: Compilar APK Debug com Gradle
+      - name: Preparar Keystore Release Persistente e Compilar APK
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: |
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
-          ./gradlew assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/rederisco.apk
+          export ANDROID_VERSION_CODE=$((600 + GITHUB_RUN_NUMBER))
+          export ANDROID_VERSION_NAME="6.0.0"
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$PWD/app/rederisco-release.p12"
+            export ANDROID_KEYSTORE_PATH="$PWD/app/rederisco-release.p12"
+            DETECTED_ALIAS=$(keytool -list -keystore "$ANDROID_KEYSTORE_PATH" -storetype PKCS12 -storepass "$ANDROID_KEYSTORE_PASSWORD" | awk -F',' '/PrivateKeyEntry/{print $1; exit}' | xargs)
+            if [ -n "$DETECTED_ALIAS" ]; then
+              export ANDROID_KEY_ALIAS="$DETECTED_ALIAS"
+            fi
+            echo "Assinando APK Release (versionCode=$ANDROID_VERSION_CODE, alias=$ANDROID_KEY_ALIAS)"
+            ./gradlew assembleRelease
+            rm -f "$ANDROID_KEYSTORE_PATH"
+            mkdir -p "$PWD/dist"
+            cp app/build/outputs/apk/release/app-release.apk "$PWD/dist/rederisco.apk"
+          else
+            echo "Aviso: secrets de assinatura ausentes; compilando debug fallback."
+            ./gradlew assembleDebug
+            mkdir -p "$PWD/dist"
+            cp app/build/outputs/apk/debug/app-debug.apk "$PWD/dist/rederisco.apk"
+          fi
 
       - name: Disponibilizar rederisco.apk como artifact
         uses: actions/upload-artifact@v4
         with:
           name: rederisco.apk
-          path: android/app/build/outputs/apk/debug/rederisco.apk
+          path: android/dist/rederisco.apk
           if-no-files-found: error
 
   publish-release:
-    name: Publicar APK na Release v5.0.0
+    name: Publicar APK na Release v6.0.0
     needs: build-apk
     runs-on: ubuntu-latest
     permissions:
@@ -72,16 +97,16 @@ jobs:
           name: rederisco.apk
           path: release-dist
 
-      - name: Publicar/Atualizar rederisco.apk na Release v5.0.0
+      - name: Publicar/Atualizar rederisco.apk na Release v6.0.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v5.0.0 -R "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v5.0.0 release-dist/rederisco.apk -R "${{ github.repository }}" --clobber
+          if gh release view v6.0.0 -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v6.0.0 release-dist/rederisco.apk -R "${{ github.repository }}" --clobber
           else
-            gh release create v5.0.0 release-dist/rederisco.apk \
+            gh release create v6.0.0 release-dist/rederisco.apk \
               -R "${{ github.repository }}" \
               --latest \
-              --title "RedeRisco v5.0.0 (APK Android — Área do Pesquisador)" \
-              --notes "RedeRisco v5.0.0 — Área do Pesquisador (login nominal com ADMIN_TOKEN ou aba Pesquisadores, sobreposição de Shapefile .zip, KML/KMZ e GeoJSON, criação de polígonos com cálculo de área/perímetro e exportação em JPEG, PNG, PDF, GeoJSON e KML). Versão web: https://rederisco.github.io/rederisco-apk/"
+              --title "RedeRisco v6.0.0 (Assinatura Release Persistente, Navegação Morfing e Atlas Interativo)" \
+              --notes "RedeRisco v6.0.0 — APK com chave release persistente (atualizações futuras sem conflito), barra inferior com morfing (Rede de Comunidades + botão Voltar laranja na borda esquerda), Atlas Interativo Dois Carneiros, aba Planos de Ação Comunitário em desenvolvimento e Dashboard Privado com cadastro automatizado de comunidades e importação CSV com geocodificação. Versão web: https://rederisco.github.io/rederisco-apk/"
           fi

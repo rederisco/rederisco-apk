@@ -732,6 +732,17 @@
     };
   }
 
+  function registerCommunity(meta) {
+    if (!meta || !meta.id) return;
+    COMMUNITIES[meta.id] = {
+      id: meta.id,
+      name: meta.name || meta.id,
+      bounds: meta.bounds || NOVA_DESCOBERTA_BOUNDS,
+      center: meta.center || NOVA_DESCOBERTA_CENTER,
+      defaultSuffix: meta.defaultSuffix || ", Pernambuco, Brasil"
+    };
+  }
+
   return {
     NOVA_DESCOBERTA_BOUNDS: NOVA_DESCOBERTA_BOUNDS,
     NOVA_DESCOBERTA_CENTER: NOVA_DESCOBERTA_CENTER,
@@ -740,6 +751,7 @@
     DOIS_CARNEIROS_BOUNDS: DOIS_CARNEIROS_BOUNDS,
     DOIS_CARNEIROS_CENTER: DOIS_CARNEIROS_CENTER,
     COMMUNITIES: COMMUNITIES,
+    registerCommunity: registerCommunity,
     getCommunityMeta: getCommunityMeta,
     normalizeAddress: normalizeAddress,
     extractFallbackCandidates: extractFallbackCandidates,

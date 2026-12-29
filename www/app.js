@@ -29,10 +29,11 @@ const WEATHER_CACHE_TTL_MS = 15 * 60 * 1000;
 const ALLOWED_PHOTO_MIMES = ["image/jpeg", "image/png", "image/webp"];
 const ALLOWED_PHOTO_HOSTS = ["drive.google.com", "lh3.googleusercontent.com"];
 
-// Configuração Multi-Comunidade (3 comunidades preservadas na barra inferior)
+// Configuração Multi-Comunidade (Rede de Comunidades + Atlas Interativo Dois Carneiros + futuras adições da nuvem)
 const COMMUNITIES = {
   "jardim-uchoa": {
     id: "jardim-uchoa",
+    section: "rede",
     tabIndex: 0,
     name: "Jardim Uchôa - Recife",
     shortTitle: "Jardim Uchôa",
@@ -51,7 +52,8 @@ const COMMUNITIES = {
   },
   "nova-descoberta": {
     id: "nova-descoberta",
-    tabIndex: 1,
+    section: "rede",
+    tabIndex: 0,
     name: "Nova Descoberta - Recife",
     shortTitle: "Nova Descoberta",
     city: "Recife",
@@ -69,20 +71,21 @@ const COMMUNITIES = {
   },
   "dois-carneiros": {
     id: "dois-carneiros",
-    tabIndex: 2,
-    name: "Dois Carneiros - Jaboatão",
-    shortTitle: "Dois Carneiros",
+    section: "atlas",
+    tabIndex: 1,
+    name: "Atlas Interativo Dois Carneiros",
+    shortTitle: "Atlas Dois Carneiros",
     city: "Jaboatão",
-    regionExtra: "",
-    subtitle: "Jaboatão",
+    regionExtra: " • Atlas Interativo",
+    subtitle: "Jaboatão • Atlas Interativo",
     center: [-8.1178, -34.9675],
     zoom: 14,
     datasetUrl: "data/dois-carneiros.json",
     kmlUrl: "data/dois-carneiros.kml",
     kmlOptional: true,
-    summaryPills: ["Jaboatão dos Guararapes / PE", "Encostas e Alagamentos", "Oficinas Locais"],
+    summaryPills: ["Atlas Interativo", "Jaboatão dos Guararapes / PE", "Encostas e Alagamentos"],
     summaryText:
-      "Mapeamento colaborativo em Dois Carneiros (Vila Dois Carneiros, Alto Dois Carneiros e entorno em Jaboatão dos Guararapes/PE), reunindo apontamentos comunitários sobre áreas de deslizamento de barreiras, alagamentos, saneamento, iluminação pública, demandas prioritárias de contenção e forças comunitárias como escolas, cozinhas solidárias e associações de moradores.",
+      "Atlas Interativo de Dois Carneiros (Vila Dois Carneiros, Alto Dois Carneiros e entorno em Jaboatão dos Guararapes/PE), reunindo apontamentos comunitários sobre áreas de deslizamento de barreiras, alagamentos, saneamento, iluminação pública, demandas prioritárias e forças comunitárias — estrutura preparada para receber os próximos mapas temáticos do território.",
     summaryThemes: ["tipo_apontamento", "tema_especifico"]
   }
 };
@@ -545,12 +548,174 @@ function updateNavIndicator(tabIndex, visible = true) {
   }
 }
 
+function setBottomNavMorphed(morphed) {
+  const nav = document.getElementById("bottom-nav");
+  const redeBtn = document.getElementById("nav-btn-rede");
+  const redeView = document.getElementById("nav-rede-view");
+  if (!nav) return;
+  nav.classList.toggle("morphed", Boolean(morphed));
+  redeBtn?.setAttribute("aria-expanded", String(Boolean(morphed)));
+  redeView?.setAttribute("aria-hidden", String(!morphed));
+}
+
+function getRedeCommunitiesList() {
+  return Object.values(COMMUNITIES).filter((c) => c.section !== "atlas");
+}
+
+function renderRedeMorphCommunities() {
+  const listEl = document.getElementById("nav-rede-communities-list");
+  if (listEl) {
+    const redeList = getRedeCommunitiesList();
+    listEl.innerHTML = redeList
+      .map(
+        (c) =>
+          `<button type="button" class="nav-rede-pill${c.id === activeCommunityId ? " active" : ""}" data-rede-comm="${escapeHtml(c.id)}">` +
+          `<span class="nav-rede-pill-dot" aria-hidden="true"></span>` +
+          `<span>${escapeHtml(c.shortTitle)}</span>` +
+          `</button>`
+      )
+      .join("");
+
+    listEl.querySelectorAll("[data-rede-comm]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const commId = btn.dataset.redeComm;
+        if (commId) {
+          showMapView(commId, { keepMorphed: true });
+        }
+      });
+    });
+  }
+
+  // Atualiza também o grid do Menu Completo (Hub) com eventuais comunidades dinâmicas da nuvem
+  const hubGrid = document.getElementById("hub-comm-grid");
+  if (hubGrid) {
+    const iconPalette = ["hub-icon-orange", "hub-icon-blue", "hub-icon-purple", "hub-icon-green"];
+    const redeList = getRedeCommunitiesList();
+    hubGrid.innerHTML = redeList
+      .map((c, idx) => {
+        const iconClass = iconPalette[idx % iconPalette.length];
+        return `
+          <button type="button" class="hub-comm-card${c.id === activeCommunityId ? " is-active" : ""}" data-hub-community="${escapeHtml(c.id)}">
+            <span class="hub-tile-icon ${iconClass}" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 21s-6.5-5.8-6.5-11.2a6.5 6.5 0 1 1 13 0C18.5 15.2 12 21 12 21z"></path>
+                <circle cx="12" cy="9.8" r="2.2"></circle>
+              </svg>
+            </span>
+            <span class="hub-comm-info">
+              <strong>${escapeHtml(c.shortTitle)}</strong>
+              <small>${escapeHtml(c.subtitle || c.city || "")}</small>
+            </span>
+            <span class="hub-comm-active-tag">Ativa</span>
+          </button>
+        `;
+      })
+      .join("");
+
+    hubGrid.querySelectorAll("[data-hub-community]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const targetId = btn.dataset.hubCommunity;
+        document.getElementById("btn-close-hub-menu")?.click();
+        setTimeout(() => showMapView(targetId), 260);
+      });
+    });
+  }
+}
+
+function registerDynamicCommunitiesFromCloud(list) {
+  if (!Array.isArray(list) || !list.length) return;
+  let added = false;
+  list.forEach((raw) => {
+    if (!raw || !raw.id || !raw.nome_curto) return;
+    const id = String(raw.id).trim();
+    if (COMMUNITIES[id]) return;
+    const lat = Number(raw.center_lat);
+    const lng = Number(raw.center_lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+    const secao = String(raw.secao || "rede").toLowerCase() === "atlas" ? "atlas" : "rede";
+    const rpa = String(raw.rpa_bairro || "").trim();
+    const pills = String(raw.metricas_pills || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    COMMUNITIES[id] = {
+      id,
+      section: secao,
+      tabIndex: secao === "atlas" ? 1 : 0,
+      name: String(raw.nome || `${raw.nome_curto} - ${raw.municipio || "PE"}`),
+      shortTitle: String(raw.nome_curto),
+      city: String(raw.municipio || "Recife"),
+      regionExtra: rpa ? ` • ${rpa}` : "",
+      subtitle: `${raw.municipio || "Recife"}${rpa ? ` • ${rpa}` : ""}`,
+      center: [lat, lng],
+      zoom: Number(raw.zoom) || 15,
+      datasetUrl: "",
+      kmlUrl: String(raw.kml_url || "").trim(),
+      kmlOptional: true,
+      summaryPills: pills.length ? pills : [String(raw.municipio || "PE"), "VGI Participativo"],
+      summaryText: String(raw.resumo_texto || "Comunidade integrada ao RedeRisco via gestão participativa."),
+      summaryThemes: ["categoria_padrao"]
+    };
+
+    if (window.GeoValidator?.registerCommunity) {
+      window.GeoValidator.registerCommunity({
+        id,
+        name: COMMUNITIES[id].name,
+        bounds: {
+          minLat: Number.isFinite(Number(raw.min_lat)) ? Number(raw.min_lat) : lat - 0.025,
+          maxLat: Number.isFinite(Number(raw.max_lat)) ? Number(raw.max_lat) : lat + 0.025,
+          minLng: Number.isFinite(Number(raw.min_lng)) ? Number(raw.min_lng) : lng - 0.025,
+          maxLng: Number.isFinite(Number(raw.max_lng)) ? Number(raw.max_lng) : lng + 0.025
+        },
+        center: { lat, lng, zoom: Number(raw.zoom) || 15 },
+        defaultSuffix: `, ${raw.municipio || "Recife"}, PE, Brasil`
+      });
+    }
+    added = true;
+  });
+
+  if (added) {
+    renderRedeMorphCommunities();
+  }
+}
+
+function showPlanosView() {
+  if (isPinModeActive) exitPinMode();
+  setBottomNavMorphed(false);
+
+  document.getElementById("tab-mapa")?.classList.remove("active");
+  document.getElementById("tab-sobre")?.classList.remove("active");
+  document.getElementById("tab-planos")?.classList.add("active");
+
+  const titleEl = document.getElementById("header-title");
+  const cityEl = document.getElementById("header-city");
+  const regionExtraEl = document.getElementById("header-region-extra");
+  if (titleEl) titleEl.textContent = "Planos de Ação";
+  if (cityEl) cityEl.textContent = "Em desenvolvimento";
+  if (regionExtraEl) regionExtraEl.textContent = " • Comunidades";
+
+  document.getElementById("btn-open-hexaclima")?.classList.add("hidden");
+  document.getElementById("btn-refresh-points")?.classList.add("hidden");
+  document.getElementById("btn-open-sobre")?.classList.add("hidden");
+  document.getElementById("btn-back-to-map")?.classList.remove("hidden");
+
+  document.querySelectorAll(".nav-main-view .nav-btn").forEach((b) => {
+    const isPlanos = b.dataset.navMode === "planos";
+    b.classList.toggle("active", isPlanos);
+  });
+  updateNavIndicator(2, true);
+}
+
 function showSobreView() {
   if (isPinModeActive) {
     exitPinMode();
   }
+  setBottomNavMorphed(false);
 
   document.getElementById("tab-mapa")?.classList.remove("active");
+  document.getElementById("tab-planos")?.classList.remove("active");
   document.getElementById("tab-sobre")?.classList.add("active");
 
   const titleEl = document.getElementById("header-title");
@@ -565,18 +730,18 @@ function showSobreView() {
   document.getElementById("btn-open-sobre")?.classList.add("hidden");
   document.getElementById("btn-back-to-map")?.classList.remove("hidden");
 
-  document.querySelectorAll(".nav-btn").forEach((b) => {
+  document.querySelectorAll(".nav-main-view .nav-btn").forEach((b) => {
     b.classList.remove("active");
-    b.setAttribute("aria-selected", "false");
   });
   updateNavIndicator(0, false);
 }
 
-function showMapView(communityId) {
+function showMapView(communityId, { keepMorphed = false } = {}) {
   const targetCommId = communityId || activeCommunityId;
   const targetComm = COMMUNITIES[targetCommId] || getActiveCommunity();
 
   document.getElementById("tab-sobre")?.classList.remove("active");
+  document.getElementById("tab-planos")?.classList.remove("active");
   document.getElementById("tab-mapa")?.classList.add("active");
 
   document.getElementById("btn-back-to-map")?.classList.add("hidden");
@@ -584,17 +749,21 @@ function showMapView(communityId) {
   document.getElementById("btn-refresh-points")?.classList.remove("hidden");
   document.getElementById("btn-open-sobre")?.classList.remove("hidden");
 
-  document.querySelectorAll(".nav-btn").forEach((b) => {
-    const isActive = b.dataset.community === targetCommId;
-    b.classList.toggle("active", isActive);
-    b.setAttribute("aria-selected", String(isActive));
+  const isAtlas = targetComm.section === "atlas";
+  document.querySelectorAll(".nav-main-view .nav-btn").forEach((b) => {
+    const mode = b.dataset.navMode;
+    b.classList.toggle("active", isAtlas ? mode === "atlas" : mode === "rede");
   });
-  updateNavIndicator(targetComm.tabIndex, true);
+  updateNavIndicator(isAtlas ? 1 : 0, true);
+  if (!keepMorphed || isAtlas) {
+    setBottomNavMorphed(false);
+  }
 
   if (targetCommId !== activeCommunityId) {
     activateCommunity(targetCommId, { silentToast: true, animateCamera: true });
   } else {
     updateHeaderForCommunity(targetComm, true);
+    renderRedeMorphCommunities();
   }
 
   if (map) {
@@ -603,23 +772,44 @@ function showMapView(communityId) {
 }
 
 function initNavigation() {
-  const navButtons = document.querySelectorAll(".nav-btn");
+  const redeBtn = document.getElementById("nav-btn-rede");
+  const atlasBtn = document.getElementById("nav-btn-atlas");
+  const planosBtn = document.getElementById("nav-btn-planos");
+  const morphBackBtn = document.getElementById("btn-nav-morph-back");
   const openSobreBtn = document.getElementById("btn-open-sobre");
   const backHeaderBtn = document.getElementById("btn-back-to-map");
   const backCardBtn = document.getElementById("btn-sobre-back-card");
+  const backPlanosBtn = document.getElementById("btn-planos-back-card");
 
-  navButtons.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const communityId = btn.dataset.community;
-      if (communityId) {
-        showMapView(communityId);
-      }
-    });
+  renderRedeMorphCommunities();
+
+  // Botão "Rede de Comunidades" -> faz o morfing da barra inteira mantendo o mapa intacto
+  redeBtn?.addEventListener("click", () => {
+    const current = getActiveCommunity();
+    if (document.getElementById("tab-planos")?.classList.contains("active") || document.getElementById("tab-sobre")?.classList.contains("active")) {
+      showMapView(current.section === "atlas" ? "jardim-uchoa" : current.id, { keepMorphed: true });
+    }
+    renderRedeMorphCommunities();
+    setBottomNavMorphed(true);
   });
+
+  // Botão Voltar laranja (#E67E22) no canto esquerdo da barra -> retorna ao menu principal com 1 toque
+  morphBackBtn?.addEventListener("click", () => {
+    setBottomNavMorphed(false);
+  });
+
+  // Botão "Atlas Interativo Dois Carneiros" -> abre já Dois Carneiros
+  atlasBtn?.addEventListener("click", () => {
+    showMapView("dois-carneiros");
+  });
+
+  // Botão "Planos de Ação" -> abre o aviso de desenvolvimento junto às comunidades
+  planosBtn?.addEventListener("click", showPlanosView);
 
   openSobreBtn?.addEventListener("click", showSobreView);
   backHeaderBtn?.addEventListener("click", () => showMapView(activeCommunityId));
   backCardBtn?.addEventListener("click", () => showMapView(activeCommunityId));
+  backPlanosBtn?.addEventListener("click", () => showMapView(activeCommunityId));
 }
 
 async function activateCommunity(communityId, { silentToast = true, animateCamera = true } = {}) {
@@ -630,7 +820,8 @@ async function activateCommunity(communityId, { silentToast = true, animateCamer
   activityBannerDismissed = false;
 
   updateHeaderForCommunity(comm, animateCamera);
-  updateNavIndicator(comm.tabIndex, true);
+  updateNavIndicator(comm.section === "atlas" ? 1 : 0, true);
+  renderRedeMorphCommunities();
 
   if (isPinModeActive) {
     exitPinMode();
@@ -1304,12 +1495,24 @@ function exitPinMode() {
 // CARREGAMENTO DOS PONTOS POR COMUNIDADE
 // ============================================================================
 function inferCommunityIdFromLabel(rawName) {
-  const s = String(rawName || "").toLowerCase();
+  const s = String(rawName || "").toLowerCase().trim();
   if (s.includes("jardim") || s.includes("uchoa") || s.includes("uchôa")) return "jardim-uchoa";
   if (s.includes("dois") || s.includes("carneiros") || s.includes("jaboatao") || s.includes("jaboatão")) {
     return "dois-carneiros";
   }
-  if (s.includes("nova") || s.includes("descoberta")) return "nova-descoberta";
+  if (s.includes("nova") && s.includes("descoberta")) return "nova-descoberta";
+  const all = Object.values(COMMUNITIES);
+  for (let i = 0; i < all.length; i++) {
+    const c = all[i];
+    if (
+      c.id.toLowerCase() === s ||
+      c.name.toLowerCase() === s ||
+      c.shortTitle.toLowerCase() === s ||
+      (c.shortTitle && s.includes(c.shortTitle.toLowerCase()))
+    ) {
+      return c.id;
+    }
+  }
   return "";
 }
 
@@ -1362,6 +1565,7 @@ function mergeLocalAndCloudPoints(localList, cloudAll, comm) {
 }
 
 async function fetchLocalCommunityDataset(comm, forceRefresh = false) {
+  if (!comm || !comm.datasetUrl) return [];
   if (!forceRefresh && localDatasetCache[comm.id]) {
     return localDatasetCache[comm.id];
   }
@@ -1396,6 +1600,9 @@ async function fetchCloudSheetData(forceRefresh = false) {
     const list = Array.isArray(payload) ? payload : payload.data || payload.points || [];
     if (payload && payload.confirmacoes && typeof payload.confirmacoes === "object") {
       serverConfirmationCounts = Object.assign({}, serverConfirmationCounts, payload.confirmacoes);
+    }
+    if (payload && Array.isArray(payload.comunidades)) {
+      registerDynamicCommunitiesFromCloud(payload.comunidades);
     }
     cloudSheetCache = { fetchedAt: Date.now(), points: list };
     return list;
@@ -1826,10 +2033,13 @@ async function loadCommunityBoundary(comm) {
       const kmlText = await response.text();
       if (token !== boundaryLoadToken) return null;
 
-      const xml = new DOMParser().parseFromString(kmlText, "text/xml");
-      if (xml.querySelector("parsererror")) return null;
-
-      geojson = kmlToGeoJSON(xml);
+      if (kmlText.trim().startsWith("{")) {
+        geojson = JSON.parse(kmlText);
+      } else {
+        const xml = new DOMParser().parseFromString(kmlText, "text/xml");
+        if (xml.querySelector("parsererror")) return null;
+        geojson = kmlToGeoJSON(xml);
+      }
       if (!geojson || !geojson.features || geojson.features.length === 0) return null;
       kmlGeoJsonCache[comm.id] = geojson;
     }
@@ -2144,8 +2354,10 @@ function initRegisterModal() {
     const v = catSelect.value;
     const isFlood = v === "Inundação" || v === "Alagamento";
     alturaGroup.classList.toggle("hidden", !isFlood);
-    if (!isFlood) {
-      document.getElementById("input-altura-agua").value = "";
+    const altInput = document.getElementById("input-altura-agua");
+    if (altInput) altInput.required = isFlood;
+    if (!isFlood && altInput) {
+      altInput.value = "";
     }
   });
 
@@ -2163,6 +2375,7 @@ function initRegisterModal() {
     const longitude = parseFloat(document.getElementById("input-lng").value);
     const categoria = catSelect.value.trim();
     const alturaAgua = document.getElementById("input-altura-agua").value.trim();
+    const endereco = (document.getElementById("input-endereco")?.value || "").trim();
     const descricao = document.getElementById("input-descricao").value.trim();
     const comm = getActiveCommunity();
 
@@ -2180,12 +2393,22 @@ function initRegisterModal() {
     }
 
     if (!categoria) {
-      showFormStatus("Selecione uma categoria.", "error");
+      showFormStatus("Campo obrigatório: selecione uma categoria da coleta padronizada.", "error");
       return;
     }
 
-    if (!descricao) {
-      showFormStatus("Informe uma descrição da ocorrência.", "error");
+    if ((categoria === "Inundação" || categoria === "Alagamento") && !alturaAgua) {
+      showFormStatus("Campo obrigatório: selecione a altura máxima da água.", "error");
+      return;
+    }
+
+    if (endereco.length < 3) {
+      showFormStatus("Campo obrigatório: informe o endereço ou ponto de referência (mín. 3 caracteres).", "error");
+      return;
+    }
+
+    if (descricao.length < 5) {
+      showFormStatus("Campo obrigatório: informe uma descrição padronizada (mín. 5 caracteres).", "error");
       return;
     }
 
@@ -2202,6 +2425,7 @@ function initRegisterModal() {
       comunidade_id: comm.id,
       categoria,
       altura_agua: alturaAgua,
+      endereco,
       descricao,
       latitude,
       longitude,
