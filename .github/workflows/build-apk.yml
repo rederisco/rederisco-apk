@@ -7,6 +7,9 @@ on:
       - master
   workflow_dispatch:
 
+env:
+  APP_VERSION: "7.0.0"
+
 permissions:
   contents: read
 
@@ -55,8 +58,9 @@ jobs:
         run: |
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
-          export ANDROID_VERSION_CODE=$((600 + GITHUB_RUN_NUMBER))
-          export ANDROID_VERSION_NAME="6.0.0"
+          export ANDROID_VERSION_CODE=$((700 + GITHUB_RUN_NUMBER))
+          export ANDROID_VERSION_NAME="${APP_VERSION}"
+          APK_NAME="rederisco-${APP_VERSION}.apk"
 
           if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ]; then
             echo "ERRO CRÍTICO: secrets de assinatura release ausentes. Abortando para não quebrar atualizações futuras."
@@ -69,52 +73,54 @@ jobs:
           if [ -n "$DETECTED_ALIAS" ]; then
             export ANDROID_KEY_ALIAS="$DETECTED_ALIAS"
           fi
-          echo "Assinando APK Release (versionCode=$ANDROID_VERSION_CODE, alias=$ANDROID_KEY_ALIAS)"
+          echo "Assinando APK Release ($APK_NAME, versionCode=$ANDROID_VERSION_CODE, alias=$ANDROID_KEY_ALIAS)"
           ./gradlew assembleRelease
           rm -f "$ANDROID_KEYSTORE_PATH"
           mkdir -p "$PWD/dist"
-          cp app/build/outputs/apk/release/app-release.apk "$PWD/dist/rederisco.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$PWD/dist/$APK_NAME"
 
           # Gate criptográfico obrigatório: garante certificado oficial persistente antes de publicar
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
           echo "Validando assinatura com: $APKSIGNER"
-          VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$PWD/dist/rederisco.apk")
+          VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$PWD/dist/$APK_NAME")
           echo "$VERIFY_OUT"
           echo "$VERIFY_OUT" | grep -qi "2561ee3e3d2ef65586c0fb520d16fc0202e1d879" || {
             echo "ERRO CRÍTICO: Certificado do APK não corresponde à chave oficial persistente!"
             exit 1
           }
 
-      - name: Disponibilizar rederisco.apk como artifact
+      - name: Disponibilizar rederisco-${{ env.APP_VERSION }}.apk como artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rederisco.apk
-          path: android/dist/rederisco.apk
+          name: rederisco-${{ env.APP_VERSION }}.apk
+          path: android/dist/rederisco-${{ env.APP_VERSION }}.apk
           if-no-files-found: error
 
   publish-release:
-    name: Publicar APK na Release v6.0.0
+    name: Publicar APK na Release v${{ env.APP_VERSION }}
     needs: build-apk
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Baixar artefato rederisco.apk
+      - name: Baixar artefato rederisco-${{ env.APP_VERSION }}.apk
         uses: actions/download-artifact@v4
         with:
-          name: rederisco.apk
+          name: rederisco-${{ env.APP_VERSION }}.apk
           path: release-dist
 
-      - name: Publicar/Atualizar rederisco.apk na Release v6.0.0
+      - name: Publicar/Atualizar rederisco-${{ env.APP_VERSION }}.apk na Release v${{ env.APP_VERSION }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v6.0.0 -R "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v6.0.0 release-dist/rederisco.apk -R "${{ github.repository }}" --clobber
+          TAG="v${APP_VERSION}"
+          APK_FILE="release-dist/rederisco-${APP_VERSION}.apk"
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_FILE" -R "${{ github.repository }}" --clobber
           else
-            gh release create v6.0.0 release-dist/rederisco.apk \
+            gh release create "$TAG" "$APK_FILE" \
               -R "${{ github.repository }}" \
               --latest \
-              --title "RedeRisco v6.0.0 (Assinatura Release Persistente, Navegação Morfing e Atlas Interativo)" \
-              --notes "RedeRisco v6.0.0 — APK com chave release persistente (atualizações futuras sem conflito), barra inferior com morfing (Rede de Comunidades + botão Voltar laranja na borda esquerda), Atlas Interativo Dois Carneiros, aba Planos de Ação Comunitário em desenvolvimento e Dashboard Privado com cadastro automatizado de comunidades e importação CSV com geocodificação. Versão web: https://rederisco.github.io/rederisco-apk/"
+              --title "RedeRisco ${TAG} (${APK_FILE##*/} — Controle Remoto, Atlas Raster e Boletim Técnico)" \
+              --notes "RedeRisco ${TAG} — APK versionado (${APK_FILE##*/}) assinado com chave release persistente (SHA-1 2561EE3E... validada por apksigner), controle remoto Ativar/Desativar adição pública de pontos pelo Dashboard, Atlas Interativo com suporte a GeoTIFF/Raster classificado e Boletim Técnico-Territorial com gráficos SVG, síntese analítica e cruzamento de clima. AVISO ÚNICO: se você ainda tem v1-v5 instalada (debug), desinstale-a uma única vez antes de instalar a v7.0.0; quem já tem a v6.0.0 atualiza diretamente por cima sem conflito! Web/PWA: https://rederisco.github.io/rederisco-apk/"
           fi

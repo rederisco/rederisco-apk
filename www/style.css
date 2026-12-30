@@ -3838,6 +3838,7 @@ textarea:focus {
 }
 
 .hidden,
-.admin-disabled-hidden {
+.admin-disabled-hidden,
+body.hide-confirm-bar .popup-confirm-bar {
   display: none !important;
 }

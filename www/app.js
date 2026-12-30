@@ -25,7 +25,7 @@ const DEVICE_TYPE_STORAGE_KEY = "rederisco_device_type";
 const CONFIRMATIONS_STORAGE_KEY = "rederisco_confirmacoes";
 const OFFLINE_QUEUE_STORAGE_KEY = "rederisco_offline_queue";
 const PWA_DISMISSED_SESSION_KEY = "rederisco_pwa_dismissed";
-const PUBLIC_SUBMISSIONS_CACHE_KEY = "rederisco_public_submissions_enabled";
+const PUBLIC_APP_CONFIG_CACHE_KEY = "rederisco_remote_app_config";
 const WEATHER_CACHE_TTL_MS = 15 * 60 * 1000;
 const ALLOWED_PHOTO_MIMES = ["image/jpeg", "image/png", "image/webp"];
 const ALLOWED_PHOTO_HOSTS = ["drive.google.com", "lh3.googleusercontent.com"];
@@ -128,7 +128,11 @@ let deferredPwaPrompt = null;
 
 // Estado do Modo Posicionar Pino
 let isPinModeActive = false;
-let publicSubmissionsEnabled = true;
+let remoteAppConfig = {
+  public_submissions_enabled: true,
+  submissions_by_community: {},
+  tabs_enabled: { rede: true, atlas: true, planos: true, hexaclima: true, confirmacoes: true }
+};
 let draftPinMarker = null;
 let selectedPinCoords = null;
 
@@ -138,8 +142,20 @@ let selectedPinCoords = null;
 document.addEventListener("DOMContentLoaded", () => {
   deviceIdentity = getOrCreateDeviceIdentity();
   try {
-    const cachedSub = localStorage.getItem(PUBLIC_SUBMISSIONS_CACHE_KEY);
-    if (cachedSub === "false") publicSubmissionsEnabled = false;
+    const cachedCfg = localStorage.getItem(PUBLIC_APP_CONFIG_CACHE_KEY);
+    if (cachedCfg) {
+      const parsed = JSON.parse(cachedCfg);
+      if (parsed && typeof parsed === "object") {
+        remoteAppConfig = {
+          public_submissions_enabled: parsed.public_submissions_enabled !== false,
+          submissions_by_community: Object.assign({}, parsed.submissions_by_community || {}),
+          tabs_enabled: Object.assign(
+            { rede: true, atlas: true, planos: true, hexaclima: true, confirmacoes: true },
+            parsed.tabs_enabled || {}
+          )
+        };
+      }
+    }
   } catch (_) {}
   initPwaSupport();
   initWelcomeModal();
@@ -156,7 +172,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initRegisterModal();
   initPopupConfirmationDelegation();
   initOfflineQueueSync();
-  applyPublicSubmissionsConfig(publicSubmissionsEnabled);
+  applyRemoteAppConfig(remoteAppConfig);
 
   // Ativa a comunidade inicial sem flyTo brusco na primeira carga
   activateCommunity(activeCommunityId, { silentToast: true, animateCamera: false });
@@ -842,6 +858,7 @@ async function activateCommunity(communityId, { silentToast = true, animateCamer
   renderLegendAndFilterPills();
   updateFilterBadge();
   renderPublicAtlasLayersCard();
+  applySubmissionVisibilityForActiveCommunity();
 
   // Limpa marcadores antigos e camada de mancha antes de mover a câmera
   if (pointsLayerGroup) {
@@ -1468,16 +1485,20 @@ function initPinPlacementMode() {
   });
 }
 
-function applyPublicSubmissionsConfig(enabled) {
-  publicSubmissionsEnabled = enabled !== false;
-  try {
-    localStorage.setItem(PUBLIC_SUBMISSIONS_CACHE_KEY, publicSubmissionsEnabled ? "true" : "false");
-  } catch (_) {}
+function isSubmissionsAllowedForCommunity(commId) {
+  if (remoteAppConfig.public_submissions_enabled === false) return false;
+  if (commId && remoteAppConfig.submissions_by_community && remoteAppConfig.submissions_by_community[commId] === false) {
+    return false;
+  }
+  return true;
+}
 
+function applySubmissionVisibilityForActiveCommunity() {
+  const allowed = isSubmissionsAllowedForCommunity(activeCommunityId);
   const fabBtn = document.getElementById("btn-start-pin-mode");
   const hubRegBtn = document.querySelector('[data-hub-action="new-point"]');
 
-  if (!publicSubmissionsEnabled) {
+  if (!allowed) {
     if (isPinModeActive) exitPinMode();
     closeRegisterModal();
     fabBtn?.classList.add("admin-disabled-hidden");
@@ -1488,10 +1509,52 @@ function applyPublicSubmissionsConfig(enabled) {
   }
 }
 
+function applyRemoteAppConfig(cfg) {
+  if (cfg && typeof cfg === "object") {
+    remoteAppConfig = {
+      public_submissions_enabled: cfg.public_submissions_enabled !== false,
+      submissions_by_community: Object.assign({}, cfg.submissions_by_community || {}),
+      tabs_enabled: Object.assign(
+        { rede: true, atlas: true, planos: true, hexaclima: true, confirmacoes: true },
+        cfg.tabs_enabled || {}
+      )
+    };
+    try {
+      localStorage.setItem(PUBLIC_APP_CONFIG_CACHE_KEY, JSON.stringify(remoteAppConfig));
+    } catch (_) {}
+  }
+
+  applySubmissionVisibilityForActiveCommunity();
+
+  const tabs = remoteAppConfig.tabs_enabled || {};
+  const navRede = document.getElementById("nav-btn-rede");
+  const navAtlas = document.getElementById("nav-btn-atlas");
+  const navPlanos = document.getElementById("nav-btn-planos");
+  const btnHexa = document.getElementById("btn-open-hexaclima");
+  const hubHexa = document.querySelector('[data-hub-action="hexaclima"]');
+
+  navRede?.classList.toggle("admin-disabled-hidden", tabs.rede === false);
+  navAtlas?.classList.toggle("admin-disabled-hidden", tabs.atlas === false);
+  navPlanos?.classList.toggle("admin-disabled-hidden", tabs.planos === false);
+  btnHexa?.classList.toggle("admin-disabled-hidden", tabs.hexaclima === false);
+  hubHexa?.classList.toggle("admin-disabled-hidden", tabs.hexaclima === false);
+  document.body.classList.toggle("hide-confirm-bar", tabs.confirmacoes === false);
+
+  const visibleNavCount = [navRede, navAtlas, navPlanos].filter((el) => el && !el.classList.contains("admin-disabled-hidden")).length;
+  const mainNav = document.getElementById("nav-main-view");
+  if (mainNav && visibleNavCount > 0) {
+    mainNav.style.gridTemplateColumns = `repeat(${visibleNavCount}, 1fr)`;
+  }
+  const indicator = document.getElementById("nav-active-indicator");
+  if (indicator) {
+    indicator.classList.toggle("hidden-bar", visibleNavCount < 3);
+  }
+}
+
 function enterPinMode() {
   if (!map) return;
-  if (!publicSubmissionsEnabled) {
-    showToast("A adição pública de pontos está temporariamente desativada pela coordenação.", true, 3000);
+  if (!isSubmissionsAllowedForCommunity(activeCommunityId)) {
+    showToast("A adição pública de pontos está desativada para esta comunidade.", true, 3000);
     return;
   }
   isPinModeActive = true;
@@ -1644,8 +1707,8 @@ async function fetchCloudSheetData(forceRefresh = false) {
     if (payload && payload.confirmacoes && typeof payload.confirmacoes === "object") {
       serverConfirmationCounts = Object.assign({}, serverConfirmationCounts, payload.confirmacoes);
     }
-    if (payload && payload.config && typeof payload.config.public_submissions_enabled === "boolean") {
-      applyPublicSubmissionsConfig(payload.config.public_submissions_enabled);
+    if (payload && payload.config && typeof payload.config === "object") {
+      applyRemoteAppConfig(payload.config);
     }
     if (payload && Array.isArray(payload.comunidades)) {
       registerDynamicCommunitiesFromCloud(payload.comunidades);

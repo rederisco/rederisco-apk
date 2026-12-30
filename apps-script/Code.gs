@@ -1,9 +1,9 @@
 // ============================================================================
-// REDERISCO — GOOGLE APPS SCRIPT BACKEND | VERSÃO: v6.3.0 (29/12/2026)
-// Novidades v6.3.0: Controle remoto Ativar/Desativar adição pública de pontos
-// pelo Dashboard Privado (oculta o botão + no app e bloqueia envios públicos).
+// REDERISCO — GOOGLE APPS SCRIPT BACKEND | VERSÃO: v6.4.0 (29/12/2026)
+// Novidades v6.4.0: Controle remoto granular por Comunidade/Projeto e por Aba
+// (além da chave mestra global de adição pública de pontos) via Dashboard Admin.
 // ============================================================================
-const SCRIPT_VERSION = "6.3.0";
+const SCRIPT_VERSION = "6.4.0";
 
 const SHEET_NAME = "Ocorrencias";
 const CONFIRMATIONS_SHEET_NAME = "Confirmacoes";
@@ -461,9 +461,18 @@ function doPost(e) {
       return handleCommunityConfirmation_(data, deviceId, deviceType);
     }
 
-    // Bloqueio administrativo de novos envios públicos quando desativado no Dashboard
-    if (!getPublicAppConfig_().public_submissions_enabled) {
+    // Bloqueio administrativo de novos envios públicos (global ou por comunidade)
+    const appCfg = getPublicAppConfig_();
+    if (!appCfg.public_submissions_enabled) {
       throw new Error("VALIDATION: A adição pública de pontos está temporariamente desativada pela coordenação.");
+    }
+    const targetCommKeyPre = normalizeCommunityKey_(data.comunidade_id || data.comunidade || "");
+    if (
+      appCfg.submissions_by_community &&
+      targetCommKeyPre &&
+      appCfg.submissions_by_community[targetCommKeyPre] === false
+    ) {
+      throw new Error("VALIDATION: A adição pública de pontos está desativada para esta comunidade.");
     }
 
     enforceRateLimit_("registrar", deviceId);
@@ -2240,33 +2249,82 @@ function handleAdminDeleteAtlasLayer_(data) {
 
 
 // ============================================================================
-// CONFIGURAÇÕES GLOBAIS DO APP PÚBLICO (ATIVAR/DESATIVAR ADIÇÃO DE PONTOS) — v6.3.0
+// CONFIGURAÇÕES GLOBAIS DO APP PÚBLICO (GERAL, POR COMUNIDADE E POR ABA) — v6.4.0
 // ============================================================================
 function getPublicAppConfig_() {
+  const defaults = {
+    public_submissions_enabled: true,
+    submissions_by_community: {},
+    tabs_enabled: {
+      rede: true,
+      atlas: true,
+      planos: true,
+      hexaclima: true,
+      confirmacoes: true
+    }
+  };
   try {
-    const prop = PropertiesService.getScriptProperties().getProperty("PUBLIC_SUBMISSIONS_ENABLED");
-    const enabled = prop === null || prop === undefined || String(prop).trim().toLowerCase() !== "false";
-    return {
-      public_submissions_enabled: enabled
-    };
-  } catch (_) {
-    return { public_submissions_enabled: true };
-  }
+    const props = PropertiesService.getScriptProperties();
+    const rawJson = props.getProperty("APP_CONFIG_JSON");
+    if (rawJson) {
+      const parsed = JSON.parse(rawJson);
+      if (parsed && typeof parsed === "object") {
+        return {
+          public_submissions_enabled: parsed.public_submissions_enabled !== false,
+          submissions_by_community:
+            parsed.submissions_by_community && typeof parsed.submissions_by_community === "object"
+              ? parsed.submissions_by_community
+              : {},
+          tabs_enabled: Object.assign({}, defaults.tabs_enabled, parsed.tabs_enabled || {})
+        };
+      }
+    }
+    const legacy = props.getProperty("PUBLIC_SUBMISSIONS_ENABLED");
+    if (legacy !== null && legacy !== undefined) {
+      defaults.public_submissions_enabled = String(legacy).trim().toLowerCase() !== "false";
+    }
+  } catch (_) {}
+  return defaults;
 }
 
 function handleAdminSetConfig_(data) {
-  const prev = getPublicAppConfig_().public_submissions_enabled;
-  const next = Boolean(data.public_submissions_enabled);
-  PropertiesService.getScriptProperties().setProperty("PUBLIC_SUBMISSIONS_ENABLED", next ? "true" : "false");
-  appendAuditLog_(
-    "CONFIG_COLETA_PUBLICA",
-    "APP_GLOBAL",
-    prev ? "ATIVADA" : "DESATIVADA",
-    next ? "ATIVADA" : "DESATIVADA",
-    next ? "Botão + liberado para o público nas comunidades" : "Botão + ocultado para o público (somente visualização)"
-  );
+  const current = getPublicAppConfig_();
+  const incoming = data.config && typeof data.config === "object" ? data.config : data;
+
+  const next = {
+    public_submissions_enabled:
+      incoming.public_submissions_enabled !== undefined
+        ? Boolean(incoming.public_submissions_enabled)
+        : current.public_submissions_enabled,
+    submissions_by_community: Object.assign(
+      {},
+      current.submissions_by_community || {},
+      incoming.submissions_by_community && typeof incoming.submissions_by_community === "object"
+        ? incoming.submissions_by_community
+        : {}
+    ),
+    tabs_enabled: Object.assign(
+      {},
+      current.tabs_enabled || {},
+      incoming.tabs_enabled && typeof incoming.tabs_enabled === "object" ? incoming.tabs_enabled : {}
+    )
+  };
+
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty("APP_CONFIG_JSON", JSON.stringify(next));
+  props.setProperty("PUBLIC_SUBMISSIONS_ENABLED", next.public_submissions_enabled ? "true" : "false");
+
+  const summary =
+    "Geral=" +
+    (next.public_submissions_enabled ? "ON" : "OFF") +
+    " | Abas=" +
+    Object.keys(next.tabs_enabled)
+      .filter(function (k) { return next.tabs_enabled[k] === false; })
+      .join(",");
+
+  appendAuditLog_("CONFIG_APP", "CONTROLES", "", next.public_submissions_enabled ? "ATIVADO" : "DESATIVADO", summary);
   return jsonResponse_({
     status: "ok",
-    config: { public_submissions_enabled: next }
+    config: next
   });
 }
