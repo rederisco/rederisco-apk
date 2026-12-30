@@ -1,0 +1,538 @@
+{
+  "id": "jaboatao",
+  "name": "Jaboatão dos Guararapes",
+  "shortName": "Jaboatão",
+  "center": [
+    -8.132,
+    -34.978
+  ],
+  "zoom": 12,
+  "bounds": [
+    [
+      -8.22564,
+      -35.03801
+    ],
+    [
+      -8.065,
+      -34.91421
+    ]
+  ],
+  "sourceNote": "PMRR — Plano Municipal de Redução de Riscos (GEOTEC / PPGEO / UFPE)",
+  "riskLayers": {
+    "todos": {
+      "key": "todos",
+      "name": "Todos os Setores de Risco",
+      "url": "data/pmrr/jaboatao/setores_todos.geojson",
+      "count": 394,
+      "kb": 435.6,
+      "bounds": [
+        [
+          -8.22564,
+          -35.03801
+        ],
+        [
+          -8.065,
+          -34.91421
+        ]
+      ]
+    },
+    "deslizamento": {
+      "key": "deslizamento",
+      "name": "Setores de Deslizamento",
+      "url": "data/pmrr/jaboatao/setores_deslizamento.geojson",
+      "count": 269,
+      "kb": 293.9,
+      "bounds": [
+        [
+          -8.17841,
+          -35.033
+        ],
+        [
+          -8.065,
+          -34.9217
+        ]
+      ]
+    },
+    "inundacao": {
+      "key": "inundacao",
+      "name": "Setores de Inundação",
+      "url": "data/pmrr/jaboatao/setores_inundacao.geojson",
+      "count": 125,
+      "kb": 141.8,
+      "bounds": [
+        [
+          -8.22564,
+          -35.03801
+        ],
+        [
+          -8.06528,
+          -34.91421
+        ]
+      ]
+    }
+  },
+  "thematicLayers": [
+    {
+      "id": "declividade",
+      "name": "Declividade do Terreno (EMBRAPA)",
+      "group": "Aspectos Físicos",
+      "type": "raster",
+      "url": "data/pmrr/jaboatao/declividade.png",
+      "bounds": [
+        [
+          -8.24355,
+          -35.09807
+        ],
+        [
+          -8.0548,
+          -34.90782
+        ]
+      ],
+      "legend": [
+        {
+          "label": "0–3% • Plano",
+          "color": "#22c55e"
+        },
+        {
+          "label": "3–8% • Suave Ondulado",
+          "color": "#84cc16"
+        },
+        {
+          "label": "8–20% • Ondulado",
+          "color": "#facc15"
+        },
+        {
+          "label": "20–45% • Forte Ondulado",
+          "color": "#f97316"
+        },
+        {
+          "label": "> 45% • Montanhoso / Escarpado",
+          "color": "#dc2626"
+        }
+      ],
+      "opacity": 0.72,
+      "kb": 306.5,
+      "description": "Mapa de declividade derivado de MDT (classificação EMBRAPA)."
+    },
+    {
+      "id": "uso_solo",
+      "name": "Uso e Cobertura do Solo (MapBiomas)",
+      "group": "Aspectos Físicos",
+      "type": "raster",
+      "url": "data/pmrr/jaboatao/uso_solo.png",
+      "bounds": [
+        [
+          -8.24205,
+          -35.09644
+        ],
+        [
+          -8.05421,
+          -34.90941
+        ]
+      ],
+      "legend": [
+        {
+          "label": "Mosaico de Usos",
+          "color": "#ffefc3"
+        },
+        {
+          "label": "Área Urbanizada",
+          "color": "#d4271e"
+        },
+        {
+          "label": "Formação Florestal",
+          "color": "#1f8d49"
+        },
+        {
+          "label": "Cana-de-açúcar",
+          "color": "#db7093"
+        },
+        {
+          "label": "Rio, Lago e Oceano",
+          "color": "#2532e4"
+        },
+        {
+          "label": "Mineração",
+          "color": "#9c0027"
+        },
+        {
+          "label": "Pastagem",
+          "color": "#edde8e"
+        },
+        {
+          "label": "Mangue",
+          "color": "#04381d"
+        },
+        {
+          "label": "Outras Áreas não Vegetadas",
+          "color": "#db4d4f"
+        },
+        {
+          "label": "Campo Alagado / Área Úmida",
+          "color": "#519799"
+        },
+        {
+          "label": "Praia, Duna e Areal",
+          "color": "#ffa07a"
+        }
+      ],
+      "opacity": 0.72,
+      "kb": 135.9,
+      "description": "Cobertura e uso da terra (MapBiomas Coleção 8)."
+    },
+    {
+      "id": "altimetria",
+      "name": "Altimetria / Hipsometria (ASTER 30m)",
+      "group": "Aspectos Físicos",
+      "type": "raster",
+      "url": "data/pmrr/jaboatao/altimetria.png",
+      "bounds": [
+        [
+          -8.24239,
+          -35.0971
+        ],
+        [
+          -8.05572,
+          -34.90876
+        ]
+      ],
+      "legend": [
+        {
+          "label": "0m – 50m",
+          "color": "#15803d"
+        },
+        {
+          "label": "50m – 101m",
+          "color": "#84cc16"
+        },
+        {
+          "label": "101m – 151m",
+          "color": "#facc15"
+        },
+        {
+          "label": "151m – 202m",
+          "color": "#ea580c"
+        },
+        {
+          "label": "202m – 252m",
+          "color": "#7c2d12"
+        }
+      ],
+      "opacity": 0.72,
+      "kb": 49.2,
+      "description": "Modelo Digital de Elevação (ASTER GDEM 30m)."
+    },
+    {
+      "id": "geomorfologia",
+      "name": "Geomorfologia",
+      "group": "Aspectos Físicos",
+      "type": "geojson",
+      "styleMode": "category",
+      "url": "data/pmrr/jaboatao/geomorfologia.geojson",
+      "count": 4,
+      "kb": 47.4,
+      "bounds": [
+        [
+          -8.24239,
+          -35.0971
+        ],
+        [
+          -8.05578,
+          -34.90875
+        ]
+      ],
+      "sampleKeys": [
+        "OBJECTID",
+        "UP",
+        "INDICE",
+        "Shape_Leng",
+        "Shape_Area"
+      ],
+      "description": "Unidades geomorfológicas do município."
+    },
+    {
+      "id": "solos",
+      "name": "Pedologia (Solos)",
+      "group": "Aspectos Físicos",
+      "type": "geojson",
+      "styleMode": "category",
+      "url": "data/pmrr/jaboatao/solos.geojson",
+      "count": 25,
+      "kb": 129.7,
+      "bounds": [
+        [
+          -8.24241,
+          -35.09712
+        ],
+        [
+          -8.05559,
+          -34.90878
+        ]
+      ],
+      "sampleKeys": [
+        "ogc_fid",
+        "leg_final",
+        "dominio",
+        "simb_leg"
+      ],
+      "description": "Classes de solos predominantes no território."
+    },
+    {
+      "id": "geologia",
+      "name": "Geologia",
+      "group": "Aspectos Físicos",
+      "type": "geojson",
+      "styleMode": "category",
+      "url": "data/pmrr/jaboatao/geologia.geojson",
+      "count": 13,
+      "kb": 61.7,
+      "bounds": [
+        [
+          -8.24172,
+          -35.09712
+        ],
+        [
+          -8.05559,
+          -34.91428
+        ]
+      ],
+      "sampleKeys": [
+        "CLASSE",
+        "NOENTIDADE",
+        "ECLASSE"
+      ],
+      "description": "Unidades geológicas mapeadas no PMRR."
+    },
+    {
+      "id": "ivs2010",
+      "name": "IVS 2010 — Vulnerabilidade Social",
+      "group": "Aspectos Sociais",
+      "type": "geojson",
+      "styleMode": "ivs",
+      "url": "data/pmrr/jaboatao/ivs2010.geojson",
+      "count": 63,
+      "kb": 190.4,
+      "bounds": [
+        [
+          -8.24239,
+          -35.0973
+        ],
+        [
+          -8.05576,
+          -34.90875
+        ]
+      ],
+      "sampleKeys": [
+        "UDH_ATLAS",
+        "RM",
+        "Cod_RM",
+        "Nome_Mun",
+        "Cod_mun_6",
+        "Cod_mun_7",
+        "1label_cor",
+        "1label_sex",
+        "1label_sit",
+        "1ivs",
+        "1ivs_infra",
+        "1ivs_capit",
+        "1ivs_renda",
+        "1idhm",
+        "1idhm_long",
+        "1idhm_educ",
+        "1idhm_rend",
+        "1idhm_ed_1",
+        "1idhm_ed_2",
+        "1prosp_soc",
+        "1t_sem_agu",
+        "1t_sem_lix",
+        "1t_vulner_",
+        "1t_mort1",
+        "1t_c0a5_fo",
+        "1t_c6a14_f",
+        "1t_m10a17_",
+        "1t_mchefe_",
+        "1t_analf_1",
+        "1t_cdom_fu",
+        "1t_p15a24_",
+        "1t_vulner",
+        "1t_desocup",
+        "1t_p18m_fu",
+        "1t_vulne_1",
+        "1t_ativida",
+        "1espvida",
+        "1t_pop18m_",
+        "1t_pop5a6_",
+        "1t_pop11a1",
+        "1t_pop15a1",
+        "1t_pop18a2",
+        "1renda_per",
+        "1populacao",
+        "1t_fmor5",
+        "1t_razdep",
+        "1t_fectot",
+        "1t_env",
+        "1vulner15a",
+        "1mchefe_fm",
+        "1vulner_di",
+        "1dom_vulne",
+        "1pop0a1",
+        "1pop1a3",
+        "1pop4",
+        "1pop5",
+        "1pop6",
+        "1pop6a10",
+        "1pop6a17",
+        "1pop11a13",
+        "1pop11a14",
+        "1pop12a14",
+        "1pop15m",
+        "1pop15a17",
+        "1pop15a24",
+        "1pop16a18",
+        "1pop18m",
+        "1pop18a20",
+        "1pop18a24",
+        "1pop19a21",
+        "1pop25m",
+        "1pop65m",
+        "1pea10m",
+        "1pea10a14",
+        "1pea15a17",
+        "1pea18m",
+        "1t_eletric",
+        "1t_densida",
+        "1t_analf_2",
+        "1t_analf_3",
+        "1rdpc_def_",
+        "1t_renda_t",
+        "1i_gini",
+        "1t_carteir",
+        "1t_scartei",
+        "1t_setorpu",
+        "1t_contapr",
+        "1t_emprega",
+        "1t_formal_",
+        "1t_fundc_o",
+        "1t_medioc_",
+        "1t_supec_o",
+        "1t_renda_1",
+        "1t_nremune"
+      ],
+      "description": "Índice de Vulnerabilidade Social (Censo 2010 / IPEA)."
+    },
+    {
+      "id": "ivs2000",
+      "name": "IVS 2000 — Vulnerabilidade Social",
+      "group": "Aspectos Sociais",
+      "type": "geojson",
+      "styleMode": "ivs",
+      "url": "data/pmrr/jaboatao/ivs2000.geojson",
+      "count": 63,
+      "kb": 182.8,
+      "bounds": [
+        [
+          -8.24221,
+          -35.09705
+        ],
+        [
+          -8.05576,
+          -34.90887
+        ]
+      ],
+      "sampleKeys": [
+        "UDH_ATLAS",
+        "RM",
+        "Cod_RM",
+        "Nome_Mun",
+        "Cod_mun_6",
+        "Cod_mun_7",
+        "1ivs",
+        "1ivs_infra",
+        "1ivs_capit",
+        "1ivs_renda",
+        "1idhm",
+        "1idhm_long",
+        "1idhm_educ",
+        "1idhm_rend",
+        "1idhm_ed_1",
+        "1idhm_ed_2",
+        "1prosp_soc",
+        "1t_sem_agu",
+        "1t_sem_lix",
+        "1t_vulner_",
+        "1t_mort1",
+        "1t_c0a5_fo",
+        "1t_c6a14_f",
+        "1t_m10a17_",
+        "1t_mchefe_",
+        "1t_analf_1",
+        "1t_cdom_fu",
+        "1t_p15a24_",
+        "1t_vulner",
+        "1t_desocup",
+        "1t_p18m_fu",
+        "1t_vulne_1",
+        "1t_ativida",
+        "1espvida",
+        "1t_pop18m_",
+        "1t_pop5a6_",
+        "1t_pop11a1",
+        "1t_pop15a1",
+        "1t_pop18a2",
+        "1renda_per",
+        "1populacao",
+        "1t_fmor5",
+        "1t_razdep",
+        "1t_fectot",
+        "1t_env",
+        "1vulner15a",
+        "1mchefe_fm",
+        "1vulner_di",
+        "1dom_vulne",
+        "1pop0a1",
+        "1pop1a3",
+        "1pop4",
+        "1pop5",
+        "1pop6",
+        "1pop6a10",
+        "1pop6a17",
+        "1pop11a13",
+        "1pop11a14",
+        "1pop12a14",
+        "1pop15m",
+        "1pop15a17",
+        "1pop15a24",
+        "1pop16a18",
+        "1pop18m",
+        "1pop18a20",
+        "1pop18a24",
+        "1pop19a21",
+        "1pop25m",
+        "1pop65m",
+        "1pea10m",
+        "1pea10a14",
+        "1pea15a17",
+        "1pea18m",
+        "1t_eletric",
+        "1t_densida",
+        "1t_analf_2",
+        "1t_analf_3",
+        "1rdpc_def_",
+        "1t_renda_t",
+        "1i_gini",
+        "1t_carteir",
+        "1t_scartei",
+        "1t_setorpu",
+        "1t_contapr",
+        "1t_emprega",
+        "1t_formal_",
+        "1t_fundc_o",
+        "1t_medioc_",
+        "1t_supec_o",
+        "1t_renda_1",
+        "1t_nremune"
+      ],
+      "description": "Série histórica do Índice de Vulnerabilidade Social (2000)."
+    }
+  ]
+}

@@ -189,6 +189,52 @@
             </div>
           </div>
 
+          <!-- Card PMRR (Setores de Risco + Seletor de Mapas Temáticos Físicos e Sociais) -->
+          <div id="pmrr-panel-card" class="map-legend pmrr-panel-card hidden" aria-label="Camadas e Legenda PMRR">
+            <button id="btn-toggle-pmrr-card" type="button" class="legend-header" aria-expanded="true">
+              <span id="pmrr-card-title" class="legend-title">PMRR • Setores de Risco</span>
+              <span id="pmrr-card-chevron" class="legend-chevron" aria-hidden="true">▾</span>
+            </button>
+            <div id="pmrr-card-body" class="legend-body pmrr-card-body">
+              <div id="pmrr-sectors-summary" class="pmrr-summary-pill">Carregando setores...</div>
+
+              <div class="pmrr-proc-row" role="group" aria-label="Filtrar processo">
+                <button type="button" class="pmrr-proc-btn active" data-proc="todos">Todos</button>
+                <button type="button" class="pmrr-proc-btn" data-proc="deslizamento">Desliz.</button>
+                <button type="button" class="pmrr-proc-btn" data-proc="inundacao">Inund.</button>
+              </div>
+
+              <div class="pmrr-risk-row" role="group" aria-label="Filtrar grau de risco">
+                <button type="button" class="pmrr-risk-pill active" data-risk="ALL">Todos</button>
+                <button type="button" class="pmrr-risk-pill pmrr-r4" data-risk="R4"><span class="pmrr-dot" style="background:#dc2626"></span>R4</button>
+                <button type="button" class="pmrr-risk-pill pmrr-r3" data-risk="R3"><span class="pmrr-dot" style="background:#f97316"></span>R3</button>
+                <button type="button" class="pmrr-risk-pill pmrr-r2" data-risk="R2"><span class="pmrr-dot" style="background:#eab308"></span>R2</button>
+              </div>
+
+              <label class="pmrr-check-row">
+                <input id="pmrr-toggle-risk-sectors" type="checkbox" checked />
+                <span>Exibir polígonos de Setores de Risco</span>
+              </label>
+
+              <div class="pmrr-thematic-box">
+                <label for="pmrr-thematic-select" class="legend-selector-label">Mapa Temático (Físico / Social):</label>
+                <select id="pmrr-thematic-select" class="theme-select theme-select-compact"></select>
+                <div class="pmrr-opacity-row">
+                  <span>Opacidade:</span>
+                  <input id="pmrr-thematic-opacity" type="range" min="25" max="95" value="72" aria-label="Opacidade do mapa temático" />
+                </div>
+                <div id="pmrr-thematic-legend" class="pmrr-thematic-legend hidden"></div>
+              </div>
+
+              <button id="btn-pmrr-exit" type="button" class="pmrr-exit-btn">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="15 18 9 12 15 6"></polyline>
+                </svg>
+                <span>Voltar às Comunidades</span>
+              </button>
+            </div>
+          </div>
+
           <div id="map-legend" class="map-legend" aria-label="Legenda temática do mapa">
             <button id="btn-toggle-legend" type="button" class="legend-header" aria-expanded="true">
               <span id="legend-title" class="legend-title">Tipo de Observação</span>
@@ -323,20 +369,40 @@
               Projeto vinculado ao Programa de Pós-Graduação em Geografia (PPGEO) da Universidade Federal de Pernambuco (UFPE), com foco no fortalecimento da resiliência comunitária e na democratização do acesso às geotecnologias aplicadas a gestão de riscos e desastres.
             </p>
 
-            <div class="about-link-wrapper">
-              <a
-                href="https://instagram.com/enplageo"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="about-instagram-link"
-              >
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect>
-                  <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path>
-                  <line x1="17.5" y1="6.5" x2="17.51" y2="6.5"></line>
+            <div class="about-link-wrapper about-contact-stack">
+              <div class="about-contact-links">
+                <a
+                  href="https://instagram.com/enplageo"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="about-instagram-link"
+                >
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect>
+                    <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path>
+                    <line x1="17.5" y1="6.5" x2="17.51" y2="6.5"></line>
+                  </svg>
+                  <span>instagram.com/enplageo</span>
+                </a>
+
+                <a
+                  href="mailto:rederisco@gmail.com"
+                  class="about-instagram-link about-email-link"
+                >
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path>
+                    <polyline points="22,6 12,13 2,6"></polyline>
+                  </svg>
+                  <span>rederisco@gmail.com</span>
+                </a>
+              </div>
+
+              <button id="btn-open-contact-modal" type="button" class="btn btn-accent about-contact-cta">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
                 </svg>
-                <span>instagram.com/enplageo</span>
-              </a>
+                <span>Enviar Sugestão ou Contato Direto</span>
+              </button>
             </div>
           </div>
         </div>
@@ -413,6 +479,36 @@
                 <small>Jaboatão dos Guararapes &bull; Mapas Temáticos</small>
               </span>
               <span class="hub-comm-active-tag">Ativa</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Seção 1C: PMRR (Plano Municipal de Redução de Riscos) -->
+        <section class="hub-section">
+          <h3 class="hub-section-title">PMRR — Setores de Risco e Mapas Temáticos</h3>
+          <div class="hub-comm-grid">
+            <button type="button" class="hub-comm-card" data-hub-pmrr="jaboatao">
+              <span class="hub-tile-icon hub-icon-orange" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                </svg>
+              </span>
+              <span class="hub-comm-info">
+                <strong>PMRR — Jaboatão</strong>
+                <small>394 setores de risco + 8 mapas temáticos</small>
+              </span>
+            </button>
+
+            <button type="button" class="hub-comm-card" data-hub-pmrr="olinda">
+              <span class="hub-tile-icon hub-icon-blue" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                </svg>
+              </span>
+              <span class="hub-comm-info">
+                <strong>PMRR — Olinda</strong>
+                <small>241 setores de risco + 8 mapas temáticos</small>
+              </span>
             </button>
           </div>
         </section>
@@ -751,20 +847,130 @@
       </div>
     </div>
 
-    <!-- Pop-up de Boas-Vindas -->
+    <!-- Pop-up de Boas-Vindas / Anúncio Configurável pelo Dashboard Privado -->
     <div id="welcome-modal" class="welcome-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
       <div class="welcome-card">
         <button id="btn-welcome-close" type="button" class="welcome-close-btn" aria-label="Fechar boas-vindas">&times;</button>
-        <div class="welcome-logo-wrapper">
+        <div id="welcome-logo-wrapper" class="welcome-logo-wrapper">
           <img src="logo-rederisco.png" alt="Logo RedeRisco" class="welcome-logo" />
         </div>
+        <div id="welcome-custom-banner-wrap" class="welcome-custom-banner-wrap hidden">
+          <img id="welcome-custom-banner" src="" alt="Banner do aviso RedeRisco" class="welcome-custom-banner" />
+        </div>
+        <span id="welcome-custom-badge" class="welcome-custom-badge hidden"></span>
         <h2 id="welcome-title">Bem-vindo ao RedeRisco!</h2>
-        <p class="welcome-text">
+        <p id="welcome-text" class="welcome-text">
           Conectar para Prevenir. Ajude a mapear áreas de risco e fortalecer nossas comunidades.
         </p>
-        <button id="btn-welcome-start" type="button" class="btn welcome-cta-btn">
-          Mapear!
-        </button>
+        <div class="welcome-actions-col">
+          <a id="btn-welcome-cta-link" href="#" target="_blank" rel="noopener noreferrer" class="btn welcome-link-btn hidden">
+            Saiba mais ↗
+          </a>
+          <button id="btn-welcome-start" type="button" class="btn welcome-cta-btn">
+            Mapear!
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Gerador de Card para WhatsApp (Foto + Miniatura do Mapa + Status + Data) -->
+    <div id="whatsapp-card-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="wa-card-title">
+      <div class="modal-sheet wa-card-sheet">
+        <div class="modal-header">
+          <div>
+            <h2 id="wa-card-title">Card para WhatsApp</h2>
+            <p id="wa-card-status" class="location-pill">Montando card do registro...</p>
+          </div>
+          <button id="btn-close-wa-card" type="button" class="close-btn" aria-label="Fechar card">&times;</button>
+        </div>
+        <div class="modal-body wa-card-body">
+          <div class="wa-card-canvas-wrap">
+            <canvas id="wa-card-canvas" class="wa-card-canvas"></canvas>
+          </div>
+          <div class="wa-card-actions">
+            <button id="btn-wa-card-share" type="button" class="btn btn-wa-primary">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="18" cy="5" r="3"></circle>
+                <circle cx="6" cy="12" r="3"></circle>
+                <circle cx="18" cy="19" r="3"></circle>
+                <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+                <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+              </svg>
+              <span>Compartilhar no WhatsApp</span>
+            </button>
+            <div class="wa-card-secondary-row">
+              <button id="btn-wa-card-download" type="button" class="btn btn-secondary">Baixar Imagem (PNG)</button>
+              <button id="btn-wa-card-open-wa" type="button" class="btn btn-secondary">Enviar Texto no Zap</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Formulário de Contato / Sugestão Direta (com filtro Anti-Spam) -->
+    <div id="contact-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="contact-modal-title">
+      <div class="modal-sheet contact-sheet">
+        <div class="modal-header">
+          <div>
+            <h2 id="contact-modal-title">Contato &amp; Sugestões</h2>
+            <p class="location-pill">Fale diretamente com a equipe RedeRisco (GEOTEC / UFPE)</p>
+          </div>
+          <button id="btn-close-contact-modal" type="button" class="close-btn" aria-label="Fechar contato">&times;</button>
+        </div>
+        <form id="contact-form" class="modal-body" novalidate>
+          <!-- Campo honeypot invisível para bloqueio automático de bots/spam -->
+          <div class="hp-trap" aria-hidden="true">
+            <label for="contact-website">Website</label>
+            <input id="contact-website" name="website" type="text" tabindex="-1" autocomplete="off" />
+          </div>
+
+          <div class="form-group">
+            <label for="contact-nome">Nome completo <span class="req-star">*</span></label>
+            <input
+              id="contact-nome"
+              name="nome"
+              type="text"
+              class="form-text-input"
+              placeholder="Ex.: Maria José da Silva"
+              minlength="5"
+              maxlength="100"
+              required
+            />
+          </div>
+
+          <div class="form-group">
+            <label for="contact-telefone">Número de telefone / WhatsApp (com DDD) <span class="req-star">*</span></label>
+            <input
+              id="contact-telefone"
+              name="telefone"
+              type="tel"
+              class="form-text-input"
+              placeholder="(81) 99999-9999"
+              maxlength="20"
+              required
+            />
+          </div>
+
+          <div class="form-group">
+            <label for="contact-mensagem">Sua pergunta ou sugestão <span class="req-star">*</span></label>
+            <textarea
+              id="contact-mensagem"
+              name="mensagem"
+              rows="4"
+              minlength="10"
+              maxlength="1500"
+              placeholder="Escreva sua dúvida, sugestão para a comunidade ou solicitação à equipe..."
+              required
+            ></textarea>
+          </div>
+
+          <div id="contact-form-status" class="form-status hidden" role="alert"></div>
+
+          <div class="modal-footer">
+            <button id="btn-cancel-contact" type="button" class="btn btn-secondary">Cancelar</button>
+            <button id="btn-submit-contact" type="submit" class="btn btn-accent">Enviar Mensagem</button>
+          </div>
+        </form>
       </div>
     </div>
 
@@ -835,6 +1041,28 @@
         </div>
 
         <div class="modal-body summary-body">
+          <!-- Barra de Acessibilidade em Áudio (Narração em voz alta para idosos) -->
+          <div class="summary-audio-bar" role="region" aria-label="Ouvir resumo da comunidade em áudio">
+            <div class="summary-audio-info">
+              <span class="summary-audio-icon" aria-hidden="true">🔊</span>
+              <div>
+                <strong>Ouvir Resumo da Comunidade</strong>
+                <small id="summary-audio-status">Narração acessível em português para facilitar a escuta</small>
+              </div>
+            </div>
+            <div class="summary-audio-controls">
+              <button id="btn-summary-audio-play" type="button" class="btn-audio-play">
+                ▶ Ouvir
+              </button>
+              <button id="btn-summary-audio-stop" type="button" class="btn-audio-stop hidden" aria-label="Parar leitura">
+                ■ Parar
+              </button>
+              <button id="btn-summary-audio-rate" type="button" class="btn-audio-rate" title="Alternar velocidade da fala">
+                Lento
+              </button>
+            </div>
+          </div>
+
           <!-- Seção A: Resumo Textual + Metadados Territoriais -->
           <div class="summary-section">
             <h3 class="summary-section-title">Contexto Territorial e Participativo</h3>
@@ -1017,7 +1245,28 @@
       </div>
     </div>
 
-    <!-- Nova Barra de Navegação Inferior com Morfing (Rede de Comunidades + Atlas Interativo Dois Carneiros + Planos de Ação) -->
+    <!-- Submenu Flutuante acoplado ao botão PMRR (escolha imediata: Jaboatão ou Olinda) -->
+    <div id="pmrr-floating-submenu" class="pmrr-floating-submenu hidden" role="menu" aria-label="Escolher município do PMRR">
+      <div class="pmrr-submenu-kicker">PMRR • Escolha o município</div>
+      <div class="pmrr-submenu-buttons">
+        <button type="button" class="pmrr-mun-btn" data-pmrr-mun="jaboatao" role="menuitem">
+          <span class="pmrr-mun-dot" aria-hidden="true"></span>
+          <span>
+            <strong>Jaboatão</strong>
+            <small>394 setores</small>
+          </span>
+        </button>
+        <button type="button" class="pmrr-mun-btn" data-pmrr-mun="olinda" role="menuitem">
+          <span class="pmrr-mun-dot pmrr-mun-dot-blue" aria-hidden="true"></span>
+          <span>
+            <strong>Olinda</strong>
+            <small>241 setores</small>
+          </span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Nova Barra de Navegação Inferior com Morfing (Rede + Atlas + PMRR + Planos) -->
     <nav id="bottom-nav" class="bottom-nav bottom-nav-morph" role="navigation" aria-label="Navegação principal">
       <!-- Estado 1: Menu Principal da Barra -->
       <div id="nav-main-view" class="nav-morph-stage nav-main-view">
@@ -1055,7 +1304,23 @@
             <polyline points="2 17 12 22 22 17"></polyline>
             <polyline points="2 12 12 17 22 12"></polyline>
           </svg>
-          <span class="nav-label">Atlas Interativo Dois Carneiros</span>
+          <span class="nav-label">Atlas Dois Carneiros</span>
+        </button>
+
+        <button
+          id="nav-btn-pmrr"
+          class="nav-btn"
+          type="button"
+          aria-haspopup="menu"
+          aria-expanded="false"
+          data-nav-mode="pmrr"
+          data-index="2"
+        >
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            <path d="M9 12l2 2 4-4"></path>
+          </svg>
+          <span class="nav-label">PMRR</span>
         </button>
 
         <button
@@ -1063,7 +1328,7 @@
           class="nav-btn"
           type="button"
           data-nav-mode="planos"
-          data-index="2"
+          data-index="3"
         >
           <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path>
@@ -1106,6 +1371,8 @@
   <script src="https://unpkg.com/shpjs@4.0.4/dist/shp.min.js" crossorigin=""></script>
   <script src="formatRules.js"></script>
   <script src="geoValidator.js"></script>
+  <script src="whatsappCard.js"></script>
+  <script src="pmrr.js"></script>
   <script src="app.js"></script>
   <script src="researcher.js"></script>
 </body>

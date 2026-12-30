@@ -1,9 +1,9 @@
 // ============================================================================
-// REDERISCO — GOOGLE APPS SCRIPT BACKEND | VERSÃO: v6.4.1 (29/12/2026)
-// Novidades v6.4.1: LockService + flush garantido no AuditLog de pesquisadores
-// (researcher_auth e researcher_log), além de Controles do App por comunidade/aba.
+// REDERISCO — GOOGLE APPS SCRIPT BACKEND | VERSÃO: v7.1.0 (30/12/2026)
+// Novidades v7.1.0: Pop-up Inicial Configurável (boas-vindas padrão ou anúncio/evento),
+// Formulário de Contato/Sugestão com filtro anti-spam (aba Contatos) e controle da aba PMRR.
 // ============================================================================
-const SCRIPT_VERSION = "6.4.1";
+const SCRIPT_VERSION = "7.1.0";
 
 const SHEET_NAME = "Ocorrencias";
 const CONFIRMATIONS_SHEET_NAME = "Confirmacoes";
@@ -11,8 +11,24 @@ const AUDIT_LOG_SHEET_NAME = "AuditLog";
 const RESEARCHERS_SHEET_NAME = "Pesquisadores";
 const COMMUNITIES_SHEET_NAME = "Comunidades";
 const ATLAS_LAYERS_SHEET_NAME = "AtlasLayers";
+const CONTACTS_SHEET_NAME = "Contatos";
 const BACKUP_FOLDER_NAME = "RedeRisco_Backups";
 const ATLAS_RASTER_FOLDER_NAME = "RedeRisco_Atlas_Rasters";
+
+const CONTACTS_HEADERS = [
+  "id",
+  "timestamp",
+  "nome",
+  "telefone",
+  "mensagem",
+  "status",
+  "device_id",
+  "device_type",
+  "spam_flag",
+  "observacao_admin"
+];
+
+const ALLOWED_CONTACT_STATUSES = ["Novo", "Lido", "Respondido", "Arquivado"];
 
 const ATLAS_LAYERS_HEADERS = [
   "id",
@@ -406,7 +422,8 @@ function doPost(e) {
       data.action === "admin_save_atlas_layer" ||
       data.action === "admin_toggle_atlas_layer" ||
       data.action === "admin_delete_atlas_layer" ||
-      data.action === "admin_set_config"
+      data.action === "admin_set_config" ||
+      data.action === "admin_update_contact_status"
     ) {
       verifyAdminTokenOrThrow_(data.admin_token);
       if (data.action === "admin_auth") {
@@ -458,6 +475,15 @@ function doPost(e) {
       if (data.action === "admin_set_config") {
         return handleAdminSetConfig_(data);
       }
+      if (data.action === "admin_update_contact_status") {
+        return handleAdminUpdateContactStatus_(data);
+      }
+    }
+
+    // Ação pública de Contato / Sugestão (com filtro multi-camada anti-spam)
+    if (data.action === "contact_submit") {
+      lock.waitLock(10000);
+      return handleContactSubmit_(data, deviceId, deviceType);
     }
 
     // Ação de Validação Comunitária ("Eu confirmo")
@@ -1171,6 +1197,7 @@ function handleAdminList_() {
   const researchersList = listResearchersSafe_();
   const communitiesList = listCommunitiesSafe_(false);
   const atlasLayersList = listAtlasLayersSafe_(false);
+  const contactsList = listContactsSafe_();
 
   return jsonResponse_({
     status: "ok",
@@ -1182,7 +1209,8 @@ function handleAdminList_() {
     backup_info: lastBackupInfo,
     pesquisadores: researchersList,
     comunidades: communitiesList,
-    atlas_layers: atlasLayersList
+    atlas_layers: atlasLayersList,
+    contatos: contactsList
   });
 }
 
@@ -2255,8 +2283,45 @@ function handleAdminDeleteAtlasLayer_(data) {
 
 
 // ============================================================================
-// CONFIGURAÇÕES GLOBAIS DO APP PÚBLICO (GERAL, POR COMUNIDADE E POR ABA) — v6.4.0
+// CONFIGURAÇÕES GLOBAIS DO APP PÚBLICO (CONTROLES + POP-UP INICIAL) — v7.1.0
 // ============================================================================
+function getDefaultWelcomePopup_() {
+  return {
+    mode: "default", // "default" | "custom" | "off"
+    badge: "",
+    title: "Bem-vindo ao RedeRisco!",
+    body: "Conectar para Prevenir. Ajude a mapear áreas de risco e fortalecer nossas comunidades.",
+    image_url: "",
+    cta_text: "Mapear!",
+    cta_url: "",
+    updated_at: ""
+  };
+}
+
+function sanitizeSafeHttpsUrl_(rawUrl, maxLen) {
+  const s = String(rawUrl || "").trim().slice(0, maxLen || 600);
+  if (!s) return "";
+  if (/^https:\/\/[^\s"'<>]+$/i.test(s)) return s;
+  return "";
+}
+
+function normalizeWelcomePopupConfig_(raw) {
+  const def = getDefaultWelcomePopup_();
+  if (!raw || typeof raw !== "object") return def;
+  const modeRaw = String(raw.mode || "default").trim().toLowerCase();
+  const mode = ["default", "custom", "off"].indexOf(modeRaw) >= 0 ? modeRaw : "default";
+  return {
+    mode: mode,
+    badge: sanitizeSheetCell_(raw.badge || "", 60),
+    title: sanitizeSheetCell_(raw.title || def.title, 120),
+    body: sanitizeSheetCell_(raw.body || def.body, 900),
+    image_url: sanitizeSafeHttpsUrl_(raw.image_url || "", 600),
+    cta_text: sanitizeSheetCell_(raw.cta_text || "Entendi", 40) || "Entendi",
+    cta_url: sanitizeSafeHttpsUrl_(raw.cta_url || "", 600),
+    updated_at: String(raw.updated_at || "")
+  };
+}
+
 function getPublicAppConfig_() {
   const defaults = {
     public_submissions_enabled: true,
@@ -2264,10 +2329,12 @@ function getPublicAppConfig_() {
     tabs_enabled: {
       rede: true,
       atlas: true,
+      pmrr: true,
       planos: true,
       hexaclima: true,
       confirmacoes: true
-    }
+    },
+    welcome_popup: getDefaultWelcomePopup_()
   };
   try {
     const props = PropertiesService.getScriptProperties();
@@ -2281,7 +2348,8 @@ function getPublicAppConfig_() {
             parsed.submissions_by_community && typeof parsed.submissions_by_community === "object"
               ? parsed.submissions_by_community
               : {},
-          tabs_enabled: Object.assign({}, defaults.tabs_enabled, parsed.tabs_enabled || {})
+          tabs_enabled: Object.assign({}, defaults.tabs_enabled, parsed.tabs_enabled || {}),
+          welcome_popup: normalizeWelcomePopupConfig_(parsed.welcome_popup)
         };
       }
     }
@@ -2296,6 +2364,17 @@ function getPublicAppConfig_() {
 function handleAdminSetConfig_(data) {
   const current = getPublicAppConfig_();
   const incoming = data.config && typeof data.config === "object" ? data.config : data;
+
+  let nextPopup = current.welcome_popup || getDefaultWelcomePopup_();
+  if (incoming.welcome_popup && typeof incoming.welcome_popup === "object") {
+    const rawPop = Object.assign({}, nextPopup, incoming.welcome_popup);
+    if (rawPop.image_base64 && String(rawPop.image_base64).trim() !== "") {
+      const savedBanner = savePhotoToDrive_(String(rawPop.image_base64));
+      rawPop.image_url = savedBanner.url;
+    }
+    rawPop.updated_at = new Date().toISOString();
+    nextPopup = normalizeWelcomePopupConfig_(rawPop);
+  }
 
   const next = {
     public_submissions_enabled:
@@ -2313,7 +2392,8 @@ function handleAdminSetConfig_(data) {
       {},
       current.tabs_enabled || {},
       incoming.tabs_enabled && typeof incoming.tabs_enabled === "object" ? incoming.tabs_enabled : {}
-    )
+    ),
+    welcome_popup: nextPopup
   };
 
   const props = PropertiesService.getScriptProperties();
@@ -2323,14 +2403,186 @@ function handleAdminSetConfig_(data) {
   const summary =
     "Geral=" +
     (next.public_submissions_enabled ? "ON" : "OFF") +
-    " | Abas=" +
+    " | Popup=" +
+    nextPopup.mode +
+    " | AbasOff=" +
     Object.keys(next.tabs_enabled)
       .filter(function (k) { return next.tabs_enabled[k] === false; })
       .join(",");
 
   appendAuditLog_("CONFIG_APP", "CONTROLES", "", next.public_submissions_enabled ? "ATIVADO" : "DESATIVADO", summary);
+  SpreadsheetApp.flush();
   return jsonResponse_({
     status: "ok",
     config: next
   });
+}
+
+// ============================================================================
+// CONTATO / SUGESTÕES COM FILTRO ANTI-SPAM (ABA "Contatos") — v7.1.0
+// ============================================================================
+function getOrCreateContactsSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return null;
+  let sheet = ss.getSheetByName(CONTACTS_SHEET_NAME);
+  if (!sheet) {
+    sheet = ss.insertSheet(CONTACTS_SHEET_NAME);
+    sheet.appendRow(CONTACTS_HEADERS);
+    sheet.getRange(1, 1, 1, CONTACTS_HEADERS.length).setFontWeight("bold");
+  }
+  return sheet;
+}
+
+function listContactsSafe_() {
+  const out = [];
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = ss && ss.getSheetByName(CONTACTS_SHEET_NAME);
+    if (!sheet || sheet.getLastRow() <= 1) return out;
+    const values = sheet.getDataRange().getValues();
+    const headers = values[0];
+    for (let i = values.length - 1; i >= 1; i--) {
+      const row = values[i];
+      if (!row || row.every(function (c) { return c === "" || c === null; })) continue;
+      const item = {};
+      for (let c = 0; c < headers.length; c++) {
+        item[String(headers[c] || "")] = row[c];
+      }
+      if (!item.status) item.status = "Novo";
+      out.push(item);
+      if (out.length >= 200) break;
+    }
+  } catch (err) {
+    Logger.log("Erro listContactsSafe_: " + String(err));
+  }
+  return out;
+}
+
+function evaluateContactAntiSpam_(data, cleanNome, phoneDigits, cleanMsg, deviceId) {
+  // 1. Honeypot invisível (robôs preenchem automaticamente)
+  if (String(data.website || data.hp_field || "").trim() !== "") {
+    throw new Error("VALIDATION: Envio bloqueado pelo filtro anti-spam.");
+  }
+
+  // 2. Tempo mínimo de preenchimento humano (>= 2.5 segundos)
+  const elapsedMs = Number(data.elapsed_ms);
+  if (isFinite(elapsedMs) && elapsedMs > 0 && elapsedMs < 2500) {
+    throw new Error("VALIDATION: Preenchimento rápido demais. Aguarde alguns segundos e tente novamente.");
+  }
+
+  // 3. Campos obrigatórios e formato válido
+  const nameWords = cleanNome.split(/\s+/).filter(function (w) { return w.length >= 2; });
+  if (cleanNome.length < 5 || nameWords.length < 2) {
+    throw new Error("VALIDATION: Informe seu nome completo (nome e sobrenome).");
+  }
+  if (phoneDigits.length < 10 || phoneDigits.length > 13) {
+    throw new Error("VALIDATION: Informe um número de telefone/WhatsApp válido com DDD (10 ou 11 dígitos).");
+  }
+  if (/^(\d)\1{7,}$/.test(phoneDigits)) {
+    throw new Error("VALIDATION: Número de telefone inválido.");
+  }
+  if (cleanMsg.length < 10 || cleanMsg.length > 1500) {
+    throw new Error("VALIDATION: Escreva sua dúvida ou sugestão com pelo menos 10 caracteres.");
+  }
+
+  // 4. Heurística de conteúdo (excesso de links, palavras de spam, caracteres repetidos)
+  const urlMatches = cleanMsg.match(/(https?:\/\/|www\.|\.[a-z]{2,4}\/)/gi) || [];
+  if (urlMatches.length >= 2) {
+    throw new Error("VALIDATION: Por segurança anti-spam, não envie múltiplos links na mensagem.");
+  }
+  if (/(.)\1{7,}/i.test(cleanMsg)) {
+    throw new Error("VALIDATION: Mensagem bloqueada por caracteres repetitivos.");
+  }
+  const spamRegex = /\b(casino|cassino|tigrinho|bet365|aposta[s]?\s+esportiva|viagra|cialis|bitcoin\s+gr[aá]tis|pix\s+premiado|ganhe\s+dinheiro\s+f[aá]cil|compre\s+seguidores|seo\s+service|forex\s+profit|cripto\s+dobrada)\b/i;
+  if (spamRegex.test(cleanMsg) || spamRegex.test(cleanNome)) {
+    throw new Error("VALIDATION: Mensagem retida pelo filtro anti-spam.");
+  }
+
+  // 5. Rate limit (máx. 3 envios por hora por aparelho ou telefone) + deduplicação
+  const cache = CacheService.getScriptCache();
+  const phoneKey = "cnt_rl_ph_" + phoneDigits.slice(-11);
+  const phoneCount = Number(cache.get(phoneKey) || 0) + 1;
+  if (phoneCount > 3) {
+    throw new Error("VALIDATION: Limite de 3 mensagens por hora atingido. Aguarde antes de enviar outra.");
+  }
+  if (deviceId) {
+    const devKey = "cnt_rl_dv_" + deviceId.slice(0, 20);
+    const devCount = Number(cache.get(devKey) || 0) + 1;
+    if (devCount > 3) {
+      throw new Error("VALIDATION: Muitas mensagens enviadas recentemente deste aparelho. Aguarde 1 hora.");
+    }
+    cache.put(devKey, String(devCount), 3600);
+  }
+
+  const dedupKey = "cnt_dup_" + sha256Hex_(phoneDigits + "|" + cleanMsg.toLowerCase()).slice(0, 24);
+  if (cache.get(dedupKey)) {
+    throw new Error("VALIDATION: Esta mensagem já foi enviada há pouco. Nossa equipe já recebeu.");
+  }
+  cache.put(phoneKey, String(phoneCount), 3600);
+  cache.put(dedupKey, "1", 3600);
+
+  return urlMatches.length === 1 ? "REVISAR_LINK" : "LIMPO";
+}
+
+function handleContactSubmit_(data, deviceId, deviceType) {
+  const cleanNome = sanitizeSheetCell_(data.nome || "", 100);
+  const rawPhone = sanitizeSheetCell_(data.telefone || "", 32);
+  const phoneDigits = rawPhone.replace(/\D/g, "");
+  const cleanMsg = sanitizeSheetCell_(data.mensagem || "", 1500);
+
+  const spamFlag = evaluateContactAntiSpam_(data, cleanNome, phoneDigits, cleanMsg, deviceId);
+
+  const sheet = getOrCreateContactsSheet_();
+  const id = "cnt-" + Utilities.getUuid().slice(0, 8);
+  const nowIso = new Date().toISOString();
+
+  sheet.appendRow([
+    id,
+    nowIso,
+    cleanNome,
+    rawPhone,
+    cleanMsg,
+    "Novo",
+    sanitizeSheetCell_(deviceId, 32),
+    sanitizeSheetCell_(deviceType, 32),
+    spamFlag,
+    ""
+  ]);
+  SpreadsheetApp.flush();
+
+  return jsonResponse_({
+    status: "ok",
+    id: id,
+    message: "Mensagem enviada com sucesso! A equipe RedeRisco retornará em breve."
+  });
+}
+
+function handleAdminUpdateContactStatus_(data) {
+  const id = String(data.id || "").trim();
+  const novoStatus = String(data.status || "").trim();
+  const obs = sanitizeSheetCell_(data.observacao_admin || "", 300);
+
+  if (!id) throw new Error("VALIDATION: Informe o ID da mensagem.");
+  if (ALLOWED_CONTACT_STATUSES.indexOf(novoStatus) < 0) {
+    throw new Error("VALIDATION: Status inválido. Use: " + ALLOWED_CONTACT_STATUSES.join(", "));
+  }
+
+  const sheet = getOrCreateContactsSheet_();
+  const values = sheet.getDataRange().getValues();
+  const headers = values[0];
+  const idxId = headers.indexOf("id");
+  const idxStatus = headers.indexOf("status");
+  const idxObs = headers.indexOf("observacao_admin");
+
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][idxId] || "").trim() === id) {
+      const prev = String(values[i][idxStatus] || "Novo");
+      if (idxStatus >= 0) sheet.getRange(i + 1, idxStatus + 1).setValue(novoStatus);
+      if (idxObs >= 0 && obs) sheet.getRange(i + 1, idxObs + 1).setValue(obs);
+      appendAuditLog_("CONTATO_STATUS", id, prev, novoStatus, obs || "Atualizado via Dashboard");
+      SpreadsheetApp.flush();
+      return jsonResponse_({ status: "ok", id: id, novo_status: novoStatus, contatos: listContactsSafe_() });
+    }
+  }
+  throw new Error("VALIDATION: Mensagem de contato não encontrada.");
 }

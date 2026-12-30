@@ -1,0 +1,559 @@
+{
+  "id": "olinda",
+  "name": "Olinda",
+  "shortName": "Olinda",
+  "center": [
+    -7.998,
+    -34.855
+  ],
+  "zoom": 13,
+  "bounds": [
+    [
+      -8.02499,
+      -34.91581
+    ],
+    [
+      -7.95907,
+      -34.83163
+    ]
+  ],
+  "sourceNote": "PMRR — Plano Municipal de Redução de Riscos (GEOTEC / PPGEO / UFPE)",
+  "riskLayers": {
+    "todos": {
+      "key": "todos",
+      "name": "Todos os Setores de Risco",
+      "url": "data/pmrr/olinda/setores_todos.geojson",
+      "count": 241,
+      "kb": 265.4,
+      "bounds": [
+        [
+          -8.02499,
+          -34.91581
+        ],
+        [
+          -7.95907,
+          -34.83163
+        ]
+      ]
+    },
+    "deslizamento": {
+      "key": "deslizamento",
+      "name": "Setores de Deslizamento",
+      "url": "data/pmrr/olinda/setores_deslizamento.geojson",
+      "count": 164,
+      "kb": 178.4,
+      "bounds": [
+        [
+          -8.01082,
+          -34.91447
+        ],
+        [
+          -7.97677,
+          -34.84788
+        ]
+      ]
+    },
+    "inundacao": {
+      "key": "inundacao",
+      "name": "Setores de Inundação",
+      "url": "data/pmrr/olinda/setores_inundacao.geojson",
+      "count": 77,
+      "kb": 87.1,
+      "bounds": [
+        [
+          -8.02499,
+          -34.91581
+        ],
+        [
+          -7.95907,
+          -34.83163
+        ]
+      ]
+    }
+  },
+  "thematicLayers": [
+    {
+      "id": "declividade",
+      "name": "Declividade do Terreno (EMBRAPA)",
+      "group": "Aspectos Físicos",
+      "type": "raster",
+      "url": "data/pmrr/olinda/declividade.png",
+      "bounds": [
+        [
+          -8.04501,
+          -34.91734
+        ],
+        [
+          -7.95434,
+          -34.82722
+        ]
+      ],
+      "legend": [
+        {
+          "label": "0–3% • Plano",
+          "color": "#22c55e"
+        },
+        {
+          "label": "3–8% • Suave Ondulado",
+          "color": "#84cc16"
+        },
+        {
+          "label": "8–20% • Ondulado",
+          "color": "#facc15"
+        },
+        {
+          "label": "20–45% • Forte Ondulado",
+          "color": "#f97316"
+        },
+        {
+          "label": "> 45% • Montanhoso / Escarpado",
+          "color": "#dc2626"
+        }
+      ],
+      "opacity": 0.72,
+      "kb": 57.6,
+      "description": "Mapa de declividade derivado de MDT (classificação EMBRAPA)."
+    },
+    {
+      "id": "uso_solo",
+      "name": "Uso e Cobertura do Solo (MapBiomas)",
+      "group": "Aspectos Físicos",
+      "type": "raster",
+      "url": "data/pmrr/olinda/uso_solo.png",
+      "bounds": [
+        [
+          -8.04755,
+          -34.9174
+        ],
+        [
+          -7.95835,
+          -34.8282
+        ]
+      ],
+      "legend": [
+        {
+          "label": "Área Urbanizada",
+          "color": "#d4271e"
+        },
+        {
+          "label": "Mosaico de Usos",
+          "color": "#ffefc3"
+        },
+        {
+          "label": "Formação Florestal",
+          "color": "#1f8d49"
+        },
+        {
+          "label": "Rio, Lago e Oceano",
+          "color": "#2532e4"
+        },
+        {
+          "label": "Mangue",
+          "color": "#04381d"
+        },
+        {
+          "label": "Cana-de-açúcar",
+          "color": "#db7093"
+        },
+        {
+          "label": "Praia, Duna e Areal",
+          "color": "#ffa07a"
+        },
+        {
+          "label": "Outras Áreas não Vegetadas",
+          "color": "#db4d4f"
+        },
+        {
+          "label": "Campo Alagado / Área Úmida",
+          "color": "#519799"
+        },
+        {
+          "label": "Pastagem",
+          "color": "#edde8e"
+        }
+      ],
+      "opacity": 0.72,
+      "kb": 13.9,
+      "description": "Cobertura e uso da terra (MapBiomas Coleção 8)."
+    },
+    {
+      "id": "altimetria",
+      "name": "Altimetria / Hipsometria (ASTER 30m)",
+      "group": "Aspectos Físicos",
+      "type": "raster",
+      "url": "data/pmrr/olinda/altimetria.png",
+      "bounds": [
+        [
+          -8.04447,
+          -34.91692
+        ],
+        [
+          -7.95474,
+          -34.82776
+        ]
+      ],
+      "legend": [
+        {
+          "label": "0m – 20m",
+          "color": "#15803d"
+        },
+        {
+          "label": "20m – 40m",
+          "color": "#84cc16"
+        },
+        {
+          "label": "40m – 59m",
+          "color": "#facc15"
+        },
+        {
+          "label": "59m – 79m",
+          "color": "#ea580c"
+        },
+        {
+          "label": "79m – 99m",
+          "color": "#7c2d12"
+        }
+      ],
+      "opacity": 0.72,
+      "kb": 18.8,
+      "description": "Modelo Digital de Elevação (ASTER GDEM 30m)."
+    },
+    {
+      "id": "geomorfologia",
+      "name": "Geomorfologia",
+      "group": "Aspectos Físicos",
+      "type": "geojson",
+      "styleMode": "category",
+      "url": "data/pmrr/olinda/geomorfologia.geojson",
+      "count": 4,
+      "kb": 16.9,
+      "bounds": [
+        [
+          -8.04447,
+          -34.9169
+        ],
+        [
+          -7.95467,
+          -34.82848
+        ]
+      ],
+      "sampleKeys": [
+        "UP",
+        "INDICE"
+      ],
+      "description": "Unidades geomorfológicas de Olinda."
+    },
+    {
+      "id": "solos",
+      "name": "Pedologia (Solos)",
+      "group": "Aspectos Físicos",
+      "type": "geojson",
+      "styleMode": "category",
+      "url": "data/pmrr/olinda/solos.geojson",
+      "count": 5,
+      "kb": 16,
+      "bounds": [
+        [
+          -8.04045,
+          -34.91703
+        ],
+        [
+          -7.95443,
+          -34.82848
+        ]
+      ],
+      "sampleKeys": [
+        "ogc_fid",
+        "leg_final",
+        "dominio",
+        "simb_leg"
+      ],
+      "description": "Classes de solos predominantes no território."
+    },
+    {
+      "id": "litologia",
+      "name": "Geologia / Litologia",
+      "group": "Aspectos Físicos",
+      "type": "geojson",
+      "styleMode": "category",
+      "url": "data/pmrr/olinda/litologia.geojson",
+      "count": 12,
+      "kb": 23.5,
+      "bounds": [
+        [
+          -8.04045,
+          -34.91703
+        ],
+        [
+          -7.95443,
+          -34.82785
+        ]
+      ],
+      "sampleKeys": [
+        "COD_UNI_ES",
+        "NOME_UNIDA",
+        "HIERARQUIA",
+        "IDADE_MAX",
+        "ERRO_MAX",
+        "EON_IDAD_M",
+        "ERA_MAXIMA",
+        "PERIODO_MA",
+        "EPOCA_MAX",
+        "METODO_GEO",
+        "QLDE_INFER",
+        "IDADE_MIN",
+        "ERRO_MIN",
+        "EON_IDAD_1",
+        "ERA_MINIMA",
+        "PERIODO_MI",
+        "EPOCA_MIN",
+        "METODO_G_1",
+        "QLDE_INF_1",
+        "AMBSEDIMEN",
+        "SISTSEDIME",
+        "TIPO_DEPOS",
+        "LITOTIPO1",
+        "LITOTIPO2",
+        "CLASSE_ROC",
+        "CLASSE_R_1",
+        "BB_SUBCLAS",
+        "BB_SUBCL_1"
+      ],
+      "description": "Unidades geológicas e litológicas de Olinda."
+    },
+    {
+      "id": "ivs2010",
+      "name": "IVS 2010 — Vulnerabilidade Social",
+      "group": "Aspectos Sociais",
+      "type": "geojson",
+      "styleMode": "ivs",
+      "url": "data/pmrr/olinda/ivs2010.geojson",
+      "count": 48,
+      "kb": 119.4,
+      "bounds": [
+        [
+          -8.04447,
+          -34.91692
+        ],
+        [
+          -7.95467,
+          -34.82779
+        ]
+      ],
+      "sampleKeys": [
+        "UDH_ATLAS",
+        "RM",
+        "Cod_RM",
+        "Nome_Mun",
+        "Cod_mun_6",
+        "Cod_mun_7",
+        "1label_cor",
+        "1label_sex",
+        "1label_sit",
+        "1ivs",
+        "1ivs_infra",
+        "1ivs_capit",
+        "1ivs_renda",
+        "1idhm",
+        "1idhm_long",
+        "1idhm_educ",
+        "1idhm_rend",
+        "1idhm_ed_1",
+        "1idhm_ed_2",
+        "1prosp_soc",
+        "1t_sem_agu",
+        "1t_sem_lix",
+        "1t_vulner_",
+        "1t_mort1",
+        "1t_c0a5_fo",
+        "1t_c6a14_f",
+        "1t_m10a17_",
+        "1t_mchefe_",
+        "1t_analf_1",
+        "1t_cdom_fu",
+        "1t_p15a24_",
+        "1t_vulner",
+        "1t_desocup",
+        "1t_p18m_fu",
+        "1t_vulne_1",
+        "1t_ativida",
+        "1espvida",
+        "1t_pop18m_",
+        "1t_pop5a6_",
+        "1t_pop11a1",
+        "1t_pop15a1",
+        "1t_pop18a2",
+        "1renda_per",
+        "1populacao",
+        "1t_fmor5",
+        "1t_razdep",
+        "1t_fectot",
+        "1t_env",
+        "1vulner15a",
+        "1mchefe_fm",
+        "1vulner_di",
+        "1dom_vulne",
+        "1pop0a1",
+        "1pop1a3",
+        "1pop4",
+        "1pop5",
+        "1pop6",
+        "1pop6a10",
+        "1pop6a17",
+        "1pop11a13",
+        "1pop11a14",
+        "1pop12a14",
+        "1pop15m",
+        "1pop15a17",
+        "1pop15a24",
+        "1pop16a18",
+        "1pop18m",
+        "1pop18a20",
+        "1pop18a24",
+        "1pop19a21",
+        "1pop25m",
+        "1pop65m",
+        "1pea10m",
+        "1pea10a14",
+        "1pea15a17",
+        "1pea18m",
+        "1t_eletric",
+        "1t_densida",
+        "1t_analf_2",
+        "1t_analf_3",
+        "1rdpc_def_",
+        "1t_renda_t",
+        "1i_gini",
+        "1t_carteir",
+        "1t_scartei",
+        "1t_setorpu",
+        "1t_contapr",
+        "1t_emprega",
+        "1t_formal_",
+        "1t_fundc_o",
+        "1t_medioc_",
+        "1t_supec_o",
+        "1t_renda_1",
+        "1t_nremune"
+      ],
+      "description": "Índice de Vulnerabilidade Social (Censo 2010 / IPEA)."
+    },
+    {
+      "id": "ivs2000",
+      "name": "IVS 2000 — Vulnerabilidade Social",
+      "group": "Aspectos Sociais",
+      "type": "geojson",
+      "styleMode": "ivs",
+      "url": "data/pmrr/olinda/ivs2000.geojson",
+      "count": 48,
+      "kb": 119.7,
+      "bounds": [
+        [
+          -8.04447,
+          -34.91692
+        ],
+        [
+          -7.95467,
+          -34.82779
+        ]
+      ],
+      "sampleKeys": [
+        "UDH_ATLAS",
+        "RM",
+        "Cod_RM",
+        "Nome_Mun",
+        "Cod_mun_6",
+        "Cod_mun_7",
+        "1label_cor",
+        "1label_sex",
+        "1label_sit",
+        "1ivs",
+        "1ivs_infra",
+        "1ivs_capit",
+        "1ivs_renda",
+        "1idhm",
+        "1idhm_long",
+        "1idhm_educ",
+        "1idhm_rend",
+        "1idhm_ed_1",
+        "1idhm_ed_2",
+        "1prosp_soc",
+        "1t_sem_agu",
+        "1t_sem_lix",
+        "1t_vulner_",
+        "1t_mort1",
+        "1t_c0a5_fo",
+        "1t_c6a14_f",
+        "1t_m10a17_",
+        "1t_mchefe_",
+        "1t_analf_1",
+        "1t_cdom_fu",
+        "1t_p15a24_",
+        "1t_vulner",
+        "1t_desocup",
+        "1t_p18m_fu",
+        "1t_vulne_1",
+        "1t_ativida",
+        "1espvida",
+        "1t_pop18m_",
+        "1t_pop5a6_",
+        "1t_pop11a1",
+        "1t_pop15a1",
+        "1t_pop18a2",
+        "1renda_per",
+        "1populacao",
+        "1t_fmor5",
+        "1t_razdep",
+        "1t_fectot",
+        "1t_env",
+        "1vulner15a",
+        "1mchefe_fm",
+        "1vulner_di",
+        "1dom_vulne",
+        "1pop0a1",
+        "1pop1a3",
+        "1pop4",
+        "1pop5",
+        "1pop6",
+        "1pop6a10",
+        "1pop6a17",
+        "1pop11a13",
+        "1pop11a14",
+        "1pop12a14",
+        "1pop15m",
+        "1pop15a17",
+        "1pop15a24",
+        "1pop16a18",
+        "1pop18m",
+        "1pop18a20",
+        "1pop18a24",
+        "1pop19a21",
+        "1pop25m",
+        "1pop65m",
+        "1pea10m",
+        "1pea10a14",
+        "1pea15a17",
+        "1pea18m",
+        "1t_eletric",
+        "1t_densida",
+        "1t_analf_2",
+        "1t_analf_3",
+        "1rdpc_def_",
+        "1t_renda_t",
+        "1i_gini",
+        "1t_carteir",
+        "1t_scartei",
+        "1t_setorpu",
+        "1t_contapr",
+        "1t_emprega",
+        "1t_formal_",
+        "1t_fundc_o",
+        "1t_medioc_",
+        "1t_supec_o",
+        "1t_renda_1",
+        "1t_nremune"
+      ],
+      "description": "Série histórica do Índice de Vulnerabilidade Social (2000)."
+    }
+  ]
+}

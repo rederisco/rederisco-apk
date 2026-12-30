@@ -131,10 +131,23 @@ let isPinModeActive = false;
 let remoteAppConfig = {
   public_submissions_enabled: true,
   submissions_by_community: {},
-  tabs_enabled: { rede: true, atlas: true, planos: true, hexaclima: true, confirmacoes: true }
+  tabs_enabled: { rede: true, atlas: true, pmrr: true, planos: true, hexaclima: true, confirmacoes: true },
+  welcome_popup: {
+    mode: "default",
+    badge: "",
+    title: "Bem-vindo ao RedeRisco!",
+    body: "Conectar para Prevenir. Ajude a mapear áreas de risco e fortalecer nossas comunidades.",
+    image_url: "",
+    cta_text: "Mapear!",
+    cta_url: "",
+    updated_at: ""
+  }
 };
 let draftPinMarker = null;
 let selectedPinCoords = null;
+let contactModalOpenedAt = 0;
+let summaryAudioRate = 0.88;
+let summaryAudioSpeaking = false;
 
 // ============================================================================
 // INICIALIZAÇÃO
@@ -150,9 +163,10 @@ document.addEventListener("DOMContentLoaded", () => {
           public_submissions_enabled: parsed.public_submissions_enabled !== false,
           submissions_by_community: Object.assign({}, parsed.submissions_by_community || {}),
           tabs_enabled: Object.assign(
-            { rede: true, atlas: true, planos: true, hexaclima: true, confirmacoes: true },
+            { rede: true, atlas: true, pmrr: true, planos: true, hexaclima: true, confirmacoes: true },
             parsed.tabs_enabled || {}
-          )
+          ),
+          welcome_popup: Object.assign({}, remoteAppConfig.welcome_popup, parsed.welcome_popup || {})
         };
       }
     }
@@ -164,6 +178,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initHexaClimaOverlay();
   initWeatherModal();
   initSummaryModal();
+  initContactModal();
   initMap();
   initMapControls();
   initThemeSelectorsAndLegend();
@@ -173,6 +188,44 @@ document.addEventListener("DOMContentLoaded", () => {
   initPopupConfirmationDelegation();
   initOfflineQueueSync();
   applyRemoteAppConfig(remoteAppConfig);
+
+  // Hooks públicos para o módulo PMRR (www/pmrr.js)
+  window.__rederiscoGetMap = () => map;
+  window.__rederiscoShowToast = showToast;
+  window.__rederiscoLoadWeatherForCoords = (pseudoComm) => loadCommunityWeather(pseudoComm);
+  window.__rederiscoOnEnterPmrr = () => {
+    if (isPinModeActive) exitPinMode();
+    setBottomNavMorphed(false);
+    boundaryLoadToken += 1;
+    if (pendingRenderAfterMove) {
+      clearTimeout(pendingRenderAfterMove);
+      pendingRenderAfterMove = null;
+    }
+    document.getElementById("tab-sobre")?.classList.remove("active");
+    document.getElementById("tab-planos")?.classList.remove("active");
+    document.getElementById("tab-mapa")?.classList.add("active");
+    document.getElementById("btn-back-to-map")?.classList.add("hidden");
+    document.getElementById("btn-open-hexaclima")?.classList.remove("hidden");
+    document.getElementById("btn-refresh-points")?.classList.remove("hidden");
+    document.getElementById("btn-open-sobre")?.classList.remove("hidden");
+    if (pointsLayerGroup) pointsLayerGroup.clearLayers();
+    clearManchaOcorrenciaLayer();
+    clearPublicAtlasOverlayLayers();
+    if (boundaryLayer && map && map.hasLayer(boundaryLayer)) {
+      map.removeLayer(boundaryLayer);
+      boundaryLayer = null;
+    }
+    document.querySelectorAll(".nav-main-view .nav-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.navMode === "pmrr");
+    });
+    updateNavIndicator(2, true);
+    if (map) setTimeout(() => map.invalidateSize(), 80);
+  };
+  window.__rederiscoExitPmrrToCommunity = () => {
+    window.RedeRiscoPMRR?.exit();
+    showMapView(activeCommunityId);
+    activateCommunity(activeCommunityId, { silentToast: true, animateCamera: true });
+  };
 
   // Ativa a comunidade inicial sem flyTo brusco na primeira carga
   activateCommunity(activeCommunityId, { silentToast: true, animateCamera: false });
@@ -416,6 +469,54 @@ function buildConfirmBarHtml(pointId, point) {
 
 function initPopupConfirmationDelegation() {
   document.addEventListener("click", (event) => {
+    const waBtn = event.target.closest(".btn-wa-card-point");
+    if (waBtn) {
+      const pid = waBtn.dataset.pointId;
+      if (pid && window.RedeRiscoWhatsAppCard) {
+        let targetLayer = null;
+        pointsLayerGroup?.eachLayer((lyr) => {
+          if (lyr._pointId === pid) targetLayer = lyr;
+        });
+        if (targetLayer && targetLayer._pointData) {
+          const pt = targetLayer._pointData;
+          const rule = targetLayer._pointRule || { shortLabel: pt.categoria || "Ocorrência", color: "#e67e22" };
+          const lat = targetLayer._pointLat;
+          const lng = targetLayer._pointLng;
+          const comm = getActiveCommunity();
+          const statusStr = getPointLifecycleStatus(pt, pid);
+          const statusMeta = window.FormatRules?.getLifecycleStatusMeta
+            ? window.FormatRules.getLifecycleStatusMeta(statusStr)
+            : { label: statusStr, color: "#64748b", bg: "#f1f5f9" };
+          const confirmState = getPointConfirmationState(pid, pt);
+          const photo = normalizeDrivePhotoLinks(pt.foto_url, pt.foto_original_url);
+          const descSummary =
+            pt.descricao ||
+            pt.problema_principal ||
+            pt.apontamento ||
+            pt.altura_agua ||
+            pt.demanda_urgente ||
+            pt.espaco_positivo ||
+            "";
+          window.RedeRiscoWhatsAppCard.open({
+            communityName: comm.shortTitle,
+            categoryLabel: rule.shortLabel || pt.categoria || "Registro",
+            categoryColor: rule.color || "#e67e22",
+            statusLabel: statusMeta.label,
+            statusColor: statusMeta.color,
+            statusBg: statusMeta.bg,
+            address: pt.endereco || comm.name,
+            description: descSummary,
+            dateText: pt.data_hora ? formatDateTime(pt.data_hora) : new Date().toLocaleDateString("pt-BR"),
+            lat,
+            lng,
+            photoUrl: photo ? photo.thumbUrl : "",
+            confirmationsCount: confirmState.count
+          });
+        }
+      }
+      return;
+    }
+
     const btn = event.target.closest(".btn-confirm-point");
     if (!btn || btn.disabled) return;
     const pointId = btn.dataset.pointId;
@@ -513,26 +614,88 @@ function getActiveCommunity() {
 }
 
 // ============================================================================
-// POP-UP DE BOAS-VINDAS (exibido na primeira abertura da sessão)
+// POP-UP DE BOAS-VINDAS / ANÚNCIO CONFIGURÁVEL PELO DASHBOARD PRIVADO (v7.1.0)
 // ============================================================================
+function applyWelcomePopupConfig(popupCfg) {
+  const modal = document.getElementById("welcome-modal");
+  const logoWrap = document.getElementById("welcome-logo-wrapper");
+  const bannerWrap = document.getElementById("welcome-custom-banner-wrap");
+  const bannerImg = document.getElementById("welcome-custom-banner");
+  const badgeEl = document.getElementById("welcome-custom-badge");
+  const titleEl = document.getElementById("welcome-title");
+  const textEl = document.getElementById("welcome-text");
+  const startBtn = document.getElementById("btn-welcome-start");
+  const ctaLink = document.getElementById("btn-welcome-cta-link");
+  if (!modal) return;
+
+  const cfg = popupCfg || remoteAppConfig.welcome_popup || { mode: "default" };
+  const mode = String(cfg.mode || "default").toLowerCase();
+
+  if (mode === "off") {
+    modal.classList.add("hidden");
+    return;
+  }
+
+  const seenKey =
+    mode === "custom" && cfg.updated_at
+      ? `${WELCOME_SESSION_KEY}_custom_${cfg.updated_at}`
+      : WELCOME_SESSION_KEY;
+
+  if (mode === "custom") {
+    const hasBanner = Boolean(cfg.image_url && /^https?:\/\//i.test(cfg.image_url));
+    if (bannerWrap && bannerImg) {
+      bannerWrap.classList.toggle("hidden", !hasBanner);
+      if (hasBanner) bannerImg.src = cfg.image_url;
+    }
+    logoWrap?.classList.toggle("hidden", hasBanner);
+    if (badgeEl) {
+      const badgeTxt = String(cfg.badge || "").trim();
+      badgeEl.textContent = badgeTxt;
+      badgeEl.classList.toggle("hidden", !badgeTxt);
+    }
+    if (titleEl) titleEl.textContent = cfg.title || "Aviso RedeRisco";
+    if (textEl) textEl.textContent = cfg.body || "";
+    if (startBtn) startBtn.textContent = cfg.cta_text || "Entendi";
+    if (ctaLink) {
+      const hasLink = Boolean(cfg.cta_url && /^https:\/\//i.test(cfg.cta_url));
+      ctaLink.classList.toggle("hidden", !hasLink);
+      if (hasLink) ctaLink.href = cfg.cta_url;
+    }
+  } else {
+    // Modo padrão: Tela de boas-vindas original do RedeRisco
+    bannerWrap?.classList.add("hidden");
+    logoWrap?.classList.remove("hidden");
+    badgeEl?.classList.add("hidden");
+    ctaLink?.classList.add("hidden");
+    if (titleEl) titleEl.textContent = "Bem-vindo ao RedeRisco!";
+    if (textEl) {
+      textEl.textContent =
+        "Conectar para Prevenir. Ajude a mapear áreas de risco e fortalecer nossas comunidades.";
+    }
+    if (startBtn) startBtn.textContent = "Mapear!";
+  }
+
+  modal.dataset.seenKey = seenKey;
+  try {
+    if (sessionStorage.getItem(seenKey) !== "1") {
+      modal.classList.remove("hidden");
+    }
+  } catch (_) {}
+}
+
 function initWelcomeModal() {
   const modal = document.getElementById("welcome-modal");
   const closeBtn = document.getElementById("btn-welcome-close");
   const startBtn = document.getElementById("btn-welcome-start");
   if (!modal) return;
 
-  const alreadySeen = sessionStorage.getItem(WELCOME_SESSION_KEY) === "1";
-  if (!alreadySeen) {
-    modal.classList.remove("hidden");
-  }
+  applyWelcomePopupConfig(remoteAppConfig.welcome_popup);
 
   const dismissWelcome = () => {
     modal.classList.add("hidden");
     try {
-      sessionStorage.setItem(WELCOME_SESSION_KEY, "1");
-    } catch (_) {
-      // Ignora se sessionStorage não estiver disponível
-    }
+      sessionStorage.setItem(modal.dataset.seenKey || WELCOME_SESSION_KEY, "1");
+    } catch (_) {}
   };
 
   closeBtn.addEventListener("click", dismissWelcome);
@@ -708,6 +871,8 @@ function registerDynamicCommunitiesFromCloud(list) {
 
 function showPlanosView() {
   if (isPinModeActive) exitPinMode();
+  window.RedeRiscoPMRR?.closeSubmenu();
+  window.RedeRiscoPMRR?.exit();
   setBottomNavMorphed(false);
 
   document.getElementById("tab-mapa")?.classList.remove("active");
@@ -730,13 +895,15 @@ function showPlanosView() {
     const isPlanos = b.dataset.navMode === "planos";
     b.classList.toggle("active", isPlanos);
   });
-  updateNavIndicator(2, true);
+  updateNavIndicator(3, true);
 }
 
 function showSobreView() {
   if (isPinModeActive) {
     exitPinMode();
   }
+  window.RedeRiscoPMRR?.closeSubmenu();
+  window.RedeRiscoPMRR?.exit();
   setBottomNavMorphed(false);
 
   document.getElementById("tab-mapa")?.classList.remove("active");
@@ -762,6 +929,12 @@ function showSobreView() {
 }
 
 function showMapView(communityId, { keepMorphed = false } = {}) {
+  const wasPmrr = Boolean(window.RedeRiscoPMRR?.isActive());
+  window.RedeRiscoPMRR?.closeSubmenu();
+  if (wasPmrr) {
+    window.RedeRiscoPMRR.exit();
+  }
+
   const targetCommId = communityId || activeCommunityId;
   const targetComm = COMMUNITIES[targetCommId] || getActiveCommunity();
 
@@ -784,7 +957,7 @@ function showMapView(communityId, { keepMorphed = false } = {}) {
     setBottomNavMorphed(false);
   }
 
-  if (targetCommId !== activeCommunityId) {
+  if (targetCommId !== activeCommunityId || wasPmrr) {
     activateCommunity(targetCommId, { silentToast: true, animateCamera: true });
   } else {
     updateHeaderForCommunity(targetComm, true);
@@ -879,14 +1052,14 @@ async function activateCommunity(communityId, { silentToast = true, animateCamer
     loadRiskPoints({ silentIfUnconfigured: silentToast, deferRender: animateCamera })
   ]);
 
-  if (comm.id !== activeCommunityId) return;
+  if (comm.id !== activeCommunityId || window.RedeRiscoPMRR?.isActive()) return;
 
   if (map) {
     map.stop();
     if (animateCamera) {
       let rendered = false;
       const finishRender = () => {
-        if (rendered || comm.id !== activeCommunityId) return;
+        if (rendered || comm.id !== activeCommunityId || window.RedeRiscoPMRR?.isActive()) return;
         rendered = true;
         if (pendingRenderAfterMove) {
           clearTimeout(pendingRenderAfterMove);
@@ -967,23 +1140,307 @@ function initHexaClimaOverlay() {
 }
 
 // ============================================================================
-// MODAL DE RESUMO DA COMUNIDADE (TEXTUAL + DADOS DINÂMICOS COM FORMAT RULES)
+// MODAL DE RESUMO DA COMUNIDADE + NARRAÇÃO EM ÁUDIO PARA IDOSOS (WEB SPEECH API)
 // ============================================================================
+function buildCommunitySpokenScript() {
+  const comm = getActiveCommunity();
+  const total = allPoints.length;
+  const valid = allPoints.filter(
+    (p) => Number.isFinite(parseFloat(p.latitude)) && Number.isFinite(parseFloat(p.longitude))
+  ).length;
+
+  const counts = {};
+  allPoints.forEach((p) => {
+    const label = String(p.tipo_observacao || p.tipo_apontamento || p.categoria || p.altura_agua || "Registro").trim();
+    if (label) counts[label] = (counts[label] || 0) + 1;
+  });
+  const topCats = Object.entries(counts)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([k, v]) => `${v} registros de ${k}`)
+    .join(", ");
+
+  const parts = [
+    `Resumo da comunidade ${comm.shortTitle}, em ${comm.city || "Pernambuco"}.`,
+    comm.summaryText || "",
+    `Atualmente, esta comunidade possui ${total} registros mapeados pelos moradores, sendo ${valid} já localizados no mapa.`
+  ];
+  if (topCats) {
+    parts.push(`Os principais apontamentos são: ${topCats}.`);
+  }
+  parts.push("Você pode tocar em qualquer ponto colorido no mapa para ver detalhes ou confirmar uma situação.");
+  return parts.filter(Boolean).join(" ");
+}
+
+function stopSummaryAudio() {
+  summaryAudioSpeaking = false;
+  try {
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+  } catch (_) {}
+  const playBtn = document.getElementById("btn-summary-audio-play");
+  const stopBtn = document.getElementById("btn-summary-audio-stop");
+  const statusEl = document.getElementById("summary-audio-status");
+  if (playBtn) {
+    playBtn.textContent = "▶ Ouvir";
+    playBtn.classList.remove("speaking");
+  }
+  stopBtn?.classList.add("hidden");
+  if (statusEl) {
+    statusEl.textContent = "Narração acessível em português para facilitar a escuta";
+  }
+}
+
+function toggleSummaryAudioPlay() {
+  const playBtn = document.getElementById("btn-summary-audio-play");
+  const stopBtn = document.getElementById("btn-summary-audio-stop");
+  const statusEl = document.getElementById("summary-audio-status");
+
+  if (!("speechSynthesis" in window)) {
+    if (statusEl) statusEl.textContent = "Seu navegador não suporta leitura de áudio em voz alta.";
+    showToast("Leitura em áudio não suportada neste navegador.", true, 2600);
+    return;
+  }
+
+  const synth = window.speechSynthesis;
+  if (summaryAudioSpeaking && synth.speaking && !synth.paused) {
+    synth.pause();
+    if (playBtn) playBtn.textContent = "▶ Continuar";
+    if (statusEl) statusEl.textContent = "Leitura pausada. Toque em Continuar para retomar.";
+    return;
+  }
+  if (summaryAudioSpeaking && synth.paused) {
+    synth.resume();
+    if (playBtn) playBtn.textContent = "⏸ Pausar";
+    if (statusEl) statusEl.textContent = "Lendo resumo da comunidade em voz alta...";
+    return;
+  }
+
+  synth.cancel();
+  const scriptText = buildCommunitySpokenScript();
+  const utter = new SpeechSynthesisUtterance(scriptText);
+  utter.lang = "pt-BR";
+  utter.rate = summaryAudioRate;
+  utter.pitch = 1.0;
+
+  const voices = synth.getVoices ? synth.getVoices() : [];
+  const ptVoice =
+    voices.find((v) => /pt[-_]BR/i.test(v.lang) && /google|luciana|maria|fernanda|natural/i.test(v.name)) ||
+    voices.find((v) => /pt[-_]BR/i.test(v.lang)) ||
+    voices.find((v) => /^pt/i.test(v.lang));
+  if (ptVoice) utter.voice = ptVoice;
+
+  utter.onstart = () => {
+    summaryAudioSpeaking = true;
+    if (playBtn) {
+      playBtn.textContent = "⏸ Pausar";
+      playBtn.classList.add("speaking");
+    }
+    stopBtn?.classList.remove("hidden");
+    if (statusEl) statusEl.textContent = "Lendo resumo da comunidade em voz alta...";
+  };
+  utter.onend = () => stopSummaryAudio();
+  utter.onerror = () => stopSummaryAudio();
+
+  synth.speak(utter);
+}
+
 function initSummaryModal() {
   const openBtn = document.getElementById("btn-open-summary");
   const closeBtn = document.getElementById("btn-close-summary");
   const modal = document.getElementById("summary-modal");
+  const playBtn = document.getElementById("btn-summary-audio-play");
+  const stopBtn = document.getElementById("btn-summary-audio-stop");
+  const rateBtn = document.getElementById("btn-summary-audio-rate");
   if (!openBtn || !modal) return;
 
   openBtn.addEventListener("click", () => {
+    stopSummaryAudio();
     renderCommunitySummary();
     modal.classList.remove("hidden");
   });
 
-  const closeModal = () => modal.classList.add("hidden");
+  const closeModal = () => {
+    stopSummaryAudio();
+    modal.classList.add("hidden");
+  };
   closeBtn?.addEventListener("click", closeModal);
   modal.addEventListener("click", (e) => {
     if (e.target === modal) closeModal();
+  });
+
+  playBtn?.addEventListener("click", toggleSummaryAudioPlay);
+  stopBtn?.addEventListener("click", stopSummaryAudio);
+  rateBtn?.addEventListener("click", () => {
+    summaryAudioRate = summaryAudioRate < 0.95 ? 1.0 : 0.85;
+    rateBtn.textContent = summaryAudioRate < 0.95 ? "Lento" : "Normal";
+    if (summaryAudioSpeaking) {
+      stopSummaryAudio();
+      toggleSummaryAudioPlay();
+    }
+  });
+}
+
+// ============================================================================
+// CONTATO & SUGESTÕES NA ABA SOBRE (COM FILTRO MULTI-CAMADA ANTI-SPAM)
+// ============================================================================
+function formatBrazilianPhoneInput(val) {
+  const digits = String(val || "").replace(/\D/g, "").slice(0, 11);
+  if (digits.length <= 2) return digits ? `(${digits}` : "";
+  if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+  if (digits.length <= 10) return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+}
+
+function initContactModal() {
+  const openBtn = document.getElementById("btn-open-contact-modal");
+  const modal = document.getElementById("contact-modal");
+  const closeBtn = document.getElementById("btn-close-contact-modal");
+  const cancelBtn = document.getElementById("btn-cancel-contact");
+  const form = document.getElementById("contact-form");
+  const phoneInput = document.getElementById("contact-telefone");
+  const statusEl = document.getElementById("contact-form-status");
+  if (!openBtn || !modal || !form) return;
+
+  const setStatus = (msg, type) => {
+    if (!statusEl) return;
+    statusEl.textContent = msg;
+    statusEl.className = "form-status " + type;
+  };
+
+  const openModal = () => {
+    contactModalOpenedAt = Date.now();
+    if (statusEl) statusEl.className = "form-status hidden";
+    modal.classList.remove("hidden");
+  };
+  const closeModal = () => modal.classList.add("hidden");
+
+  openBtn.addEventListener("click", openModal);
+  closeBtn?.addEventListener("click", closeModal);
+  cancelBtn?.addEventListener("click", closeModal);
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closeModal();
+  });
+
+  phoneInput?.addEventListener("input", (e) => {
+    e.target.value = formatBrazilianPhoneInput(e.target.value);
+  });
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const nome = (document.getElementById("contact-nome")?.value || "").trim();
+    const telefone = (document.getElementById("contact-telefone")?.value || "").trim();
+    const mensagem = (document.getElementById("contact-mensagem")?.value || "").trim();
+    const website = (document.getElementById("contact-website")?.value || "").trim();
+    const elapsedMs = Date.now() - (contactModalOpenedAt || 0);
+
+    // Filtro Anti-Spam Client-Side (espelha o backend Code.gs)
+    if (website !== "") {
+      setStatus("Envio bloqueado pelo filtro anti-spam.", "error");
+      return;
+    }
+    if (elapsedMs < 2500) {
+      setStatus("Aguarde alguns segundos antes de enviar sua mensagem.", "error");
+      return;
+    }
+    const words = nome.split(/\s+/).filter((w) => w.length >= 2);
+    if (nome.length < 5 || words.length < 2) {
+      setStatus("Informe seu nome completo (nome e sobrenome).", "error");
+      return;
+    }
+    const digits = telefone.replace(/\D/g, "");
+    if (digits.length < 10 || digits.length > 11 || /^(\d)\1{7,}$/.test(digits)) {
+      setStatus("Informe um número de telefone/WhatsApp válido com DDD (10 ou 11 dígitos).", "error");
+      return;
+    }
+    if (mensagem.length < 10) {
+      setStatus("Escreva sua pergunta ou sugestão com pelo menos 10 caracteres.", "error");
+      return;
+    }
+    const urlCount = (mensagem.match(/(https?:\/\/|www\.)/gi) || []).length;
+    if (urlCount >= 2 || /(.)\1{7,}/i.test(mensagem)) {
+      setStatus("Mensagem retida pelo filtro anti-spam (evite links excessivos ou repetições).", "error");
+      return;
+    }
+
+    // Rate limit local (máx. 3 por hora)
+    try {
+      const rlKey = "rederisco_contact_sent_ts";
+      const recent = JSON.parse(localStorage.getItem(rlKey) || "[]").filter((t) => Date.now() - t < 3600000);
+      if (recent.length >= 3) {
+        setStatus("Você já enviou 3 mensagens nesta hora. Aguarde um pouco para enviar outra.", "error");
+        return;
+      }
+    } catch (_) {}
+
+    const submitBtn = document.getElementById("btn-submit-contact");
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Enviando...";
+    setStatus("Enviando sua mensagem para a equipe RedeRisco...", "info");
+
+    const identity = deviceIdentity || getOrCreateDeviceIdentity();
+    const payload = {
+      action: "contact_submit",
+      nome,
+      telefone,
+      mensagem,
+      website,
+      elapsed_ms: elapsedMs,
+      device_id: identity.device_id,
+      device_type: identity.device_type
+    };
+
+    const saveLocalContactRecord = () => {
+      try {
+        const list = JSON.parse(localStorage.getItem("rederisco_local_contacts") || "[]");
+        list.unshift({
+          id: "cnt-local-" + Date.now().toString(36),
+          timestamp: new Date().toISOString(),
+          nome,
+          telefone,
+          mensagem,
+          status: "Novo",
+          spam_flag: "LIMPO"
+        });
+        localStorage.setItem("rederisco_local_contacts", JSON.stringify(list.slice(0, 60)));
+        const rl = JSON.parse(localStorage.getItem("rederisco_contact_sent_ts") || "[]").filter((t) => Date.now() - t < 3600000);
+        rl.push(Date.now());
+        localStorage.setItem("rederisco_contact_sent_ts", JSON.stringify(rl));
+      } catch (_) {}
+    };
+
+    try {
+      if (isAppsScriptConfigured() && navigator.onLine) {
+        const res = await fetch(APPS_SCRIPT_URL, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.status === "error") {
+          throw new Error(data.message || "Erro ao enviar contato.");
+        }
+      }
+      saveLocalContactRecord();
+      form.reset();
+      setStatus("Mensagem enviada com sucesso! Obrigado pelo contato.", "success");
+      showToast("Contato enviado para a equipe RedeRisco!", false, 2800);
+      setTimeout(() => closeModal(), 1400);
+    } catch (err) {
+      // Se o backend ainda não tiver a v7.1.0 publicada, avisa mas guarda localmente no modo localhost
+      if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
+        saveLocalContactRecord();
+        form.reset();
+        setStatus("Salvo localmente para testes (atualize o Code.gs para v7.1.0 na nuvem).", "success");
+        setTimeout(() => closeModal(), 1500);
+      } else {
+        setStatus(err.message || "Não foi possível enviar no momento. Tente novamente ou use rederisco@gmail.com.", "error");
+      }
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = "Enviar Mensagem";
+    }
   });
 }
 
@@ -1515,9 +1972,10 @@ function applyRemoteAppConfig(cfg) {
       public_submissions_enabled: cfg.public_submissions_enabled !== false,
       submissions_by_community: Object.assign({}, cfg.submissions_by_community || {}),
       tabs_enabled: Object.assign(
-        { rede: true, atlas: true, planos: true, hexaclima: true, confirmacoes: true },
+        { rede: true, atlas: true, pmrr: true, planos: true, hexaclima: true, confirmacoes: true },
         cfg.tabs_enabled || {}
-      )
+      ),
+      welcome_popup: Object.assign({}, remoteAppConfig.welcome_popup || { mode: "default" }, cfg.welcome_popup || {})
     };
     try {
       localStorage.setItem(PUBLIC_APP_CONFIG_CACHE_KEY, JSON.stringify(remoteAppConfig));
@@ -1525,29 +1983,35 @@ function applyRemoteAppConfig(cfg) {
   }
 
   applySubmissionVisibilityForActiveCommunity();
+  applyWelcomePopupConfig(remoteAppConfig.welcome_popup);
 
   const tabs = remoteAppConfig.tabs_enabled || {};
   const navRede = document.getElementById("nav-btn-rede");
   const navAtlas = document.getElementById("nav-btn-atlas");
+  const navPmrr = document.getElementById("nav-btn-pmrr");
   const navPlanos = document.getElementById("nav-btn-planos");
   const btnHexa = document.getElementById("btn-open-hexaclima");
   const hubHexa = document.querySelector('[data-hub-action="hexaclima"]');
 
   navRede?.classList.toggle("admin-disabled-hidden", tabs.rede === false);
   navAtlas?.classList.toggle("admin-disabled-hidden", tabs.atlas === false);
+  navPmrr?.classList.toggle("admin-disabled-hidden", tabs.pmrr === false);
   navPlanos?.classList.toggle("admin-disabled-hidden", tabs.planos === false);
   btnHexa?.classList.toggle("admin-disabled-hidden", tabs.hexaclima === false);
   hubHexa?.classList.toggle("admin-disabled-hidden", tabs.hexaclima === false);
   document.body.classList.toggle("hide-confirm-bar", tabs.confirmacoes === false);
 
-  const visibleNavCount = [navRede, navAtlas, navPlanos].filter((el) => el && !el.classList.contains("admin-disabled-hidden")).length;
+  const visibleNavCount = [navRede, navAtlas, navPmrr, navPlanos].filter(
+    (el) => el && !el.classList.contains("admin-disabled-hidden")
+  ).length;
   const mainNav = document.getElementById("nav-main-view");
   if (mainNav && visibleNavCount > 0) {
     mainNav.style.gridTemplateColumns = `repeat(${visibleNavCount}, 1fr)`;
   }
   const indicator = document.getElementById("nav-active-indicator");
   if (indicator) {
-    indicator.classList.toggle("hidden-bar", visibleNavCount < 3);
+    indicator.style.width = visibleNavCount > 0 ? `calc((100% - 8px) / ${visibleNavCount})` : "0px";
+    indicator.classList.toggle("hidden-bar", visibleNavCount < 4);
   }
 }
 
@@ -1725,6 +2189,7 @@ async function fetchCloudSheetData(forceRefresh = false) {
 }
 
 async function loadRiskPoints({ silentIfUnconfigured = false, deferRender = false, forceRefresh = false } = {}) {
+  if (window.RedeRiscoPMRR?.isActive()) return;
   const refreshBtn = document.getElementById("btn-refresh-points");
   const comm = getActiveCommunity();
 
@@ -1749,7 +2214,7 @@ async function loadRiskPoints({ silentIfUnconfigured = false, deferRender = fals
       fetchCloudSheetData(forceRefresh)
     ]);
 
-    if (comm.id !== activeCommunityId) return;
+    if (comm.id !== activeCommunityId || window.RedeRiscoPMRR?.isActive()) return;
 
     const merged = mergeLocalAndCloudPoints(localList, cloudAll, comm);
     allPoints = mergeOfflinePointsForCommunity(merged, comm);
@@ -1889,6 +2354,11 @@ function createManchaCanvasLayer(latLngs) {
 
 function renderRiskPoints() {
   if (!pointsLayerGroup || !window.FormatRules) return;
+  if (window.RedeRiscoPMRR?.isActive()) {
+    pointsLayerGroup.clearLayers();
+    clearManchaOcorrenciaLayer();
+    return;
+  }
   pointsLayerGroup.clearLayers();
   clearManchaOcorrenciaLayer();
 
@@ -2117,6 +2587,7 @@ function buildPointPopup(point, rule, lat, lng) {
   }
 
   html += buildConfirmBarHtml(pointId, point);
+  html += `<div class="popup-wa-bar"><button type="button" class="btn-wa-card-point" data-point-id="${escapeHtml(pointId)}">📲 Gerar Card p/ WhatsApp</button></div>`;
 
   html += "</div>";
   return html;
@@ -2157,7 +2628,7 @@ async function loadCommunityBoundary(comm) {
       kmlGeoJsonCache[comm.id] = geojson;
     }
 
-    if (token !== boundaryLoadToken) return null;
+    if (token !== boundaryLoadToken || window.RedeRiscoPMRR?.isActive()) return null;
 
     boundaryLayer = L.geoJSON(geojson, {
       interactive: false,
@@ -3035,6 +3506,14 @@ function initHubMenuOverlay() {
     });
   });
 
+  // Abrir PMRR direto pelo Menu Hub
+  overlay.querySelectorAll("[data-hub-pmrr]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mun = btn.dataset.hubPmrr;
+      closeHub(() => window.RedeRiscoPMRR?.enter(mun));
+    });
+  });
+
   // Atalhos dos recursos (HexaClima, Resumo, Registrar, Sobre)
   overlay.querySelectorAll("[data-hub-action]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -3189,6 +3668,10 @@ function renderPublicAtlasLayersCard() {
   if (!card || !listEl) return;
 
   clearPublicAtlasOverlayLayers();
+  if (window.RedeRiscoPMRR?.isActive()) {
+    card.classList.add("hidden");
+    return;
+  }
 
   const comm = getActiveCommunity();
   const matching = (cloudAtlasLayers || []).filter((l) => l && l.comunidade_id === comm.id);

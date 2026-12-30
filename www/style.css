@@ -3488,7 +3488,7 @@ textarea:focus {
 
 .nav-main-view {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   padding: 0 4px;
   opacity: 1;
   transform: translateX(0) scale(1);
@@ -3752,7 +3752,7 @@ textarea:focus {
   position: absolute;
   bottom: 0;
   left: 4px;
-  width: calc((100% - 8px) / 3);
+  width: calc((100% - 8px) / 4);
   height: 3.5px;
   pointer-events: none;
   transition: transform 0.34s var(--ease-fluid), opacity 0.2s ease;
@@ -3839,6 +3839,535 @@ textarea:focus {
 
 .hidden,
 .admin-disabled-hidden,
+.pmrr-mode-hidden,
 body.hide-confirm-bar .popup-confirm-bar {
   display: none !important;
+}
+
+/* ============================================================================
+   v7.1.0 — POP-UP PERSONALIZADO, CARD WHATSAPP, ÁUDIO RESUMO, CONTATO & PMRR
+   ============================================================================ */
+.welcome-custom-banner-wrap {
+  margin: -6px -4px 12px;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid #e2e8f0;
+  max-height: 175px;
+}
+
+.welcome-custom-banner {
+  width: 100%;
+  height: 100%;
+  max-height: 175px;
+  object-fit: cover;
+  display: block;
+}
+
+.welcome-custom-badge {
+  display: inline-block;
+  margin-bottom: 8px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  color: #c2410c;
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.welcome-actions-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.welcome-link-btn {
+  width: 100%;
+  background: #f1f5f9;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  text-decoration: none;
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-weight: 700;
+  font-size: 0.88rem;
+}
+
+/* Botão Card WhatsApp dentro do popup do pino */
+.popup-wa-bar {
+  margin-top: 7px;
+}
+
+.btn-wa-card-point {
+  width: 100%;
+  border: 1px solid rgba(22, 163, 74, 0.35);
+  background: #f0fdf4;
+  color: #15803d;
+  border-radius: 999px;
+  padding: 6px 11px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background-color 0.16s ease, transform 0.12s var(--ease-fluid);
+}
+
+.btn-wa-card-point:hover {
+  background: #dcfce7;
+}
+
+.btn-wa-card-point:active {
+  transform: scale(0.96);
+}
+
+/* Modal Card WhatsApp */
+.wa-card-sheet {
+  max-width: 440px;
+}
+
+.wa-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wa-card-canvas-wrap {
+  background: #0f172a;
+  border-radius: 14px;
+  padding: 8px;
+  display: flex;
+  justify-content: center;
+  border: 1px solid #e2e8f0;
+}
+
+.wa-card-canvas {
+  width: 100%;
+  max-width: 340px;
+  height: auto;
+  border-radius: 10px;
+  display: block;
+}
+
+.wa-card-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.btn-wa-primary {
+  width: 100%;
+  background: linear-gradient(135deg, #16a34a, #15803d);
+  color: #ffffff;
+  font-weight: 700;
+  padding: 12px 16px;
+  border-radius: 12px;
+  box-shadow: 0 6px 16px rgba(22, 163, 74, 0.28);
+}
+
+.wa-card-secondary-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+/* Barra de Acessibilidade em Áudio no Resumo da Comunidade (para idosos) */
+.summary-audio-bar {
+  background: linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%);
+  border: 1.5px solid #fdba74;
+  border-radius: 14px;
+  padding: 12px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.summary-audio-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.summary-audio-icon {
+  font-size: 1.5rem;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.summary-audio-info strong {
+  display: block;
+  font-size: 0.92rem;
+  color: #9a3412;
+}
+
+.summary-audio-info small {
+  display: block;
+  font-size: 0.76rem;
+  color: #7c2d12;
+  margin-top: 2px;
+}
+
+.summary-audio-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.btn-audio-play {
+  flex: 1;
+  min-width: 126px;
+  border: none;
+  border-radius: 10px;
+  background: #e67e22;
+  color: #ffffff;
+  font-size: 0.9rem;
+  font-weight: 800;
+  padding: 10px 14px;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(230, 126, 34, 0.3);
+}
+
+.btn-audio-play.speaking {
+  background: #15803d;
+}
+
+.btn-audio-stop {
+  border: 1px solid #dc2626;
+  background: #fef2f2;
+  color: #b91c1c;
+  border-radius: 10px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+
+.btn-audio-rate {
+  border: 1px solid #fdba74;
+  background: #ffffff;
+  color: #9a3412;
+  border-radius: 10px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  padding: 10px 11px;
+  cursor: pointer;
+}
+
+/* Contato na Aba Sobre + Formulário Anti-Spam */
+.about-contact-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.about-contact-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+.about-email-link {
+  color: #0369a1;
+  background: rgba(14, 165, 233, 0.1);
+}
+
+.about-email-link:hover {
+  background: rgba(14, 165, 233, 0.18);
+}
+
+.about-contact-cta {
+  width: 100%;
+  max-width: 340px;
+  padding: 12px 18px;
+  border-radius: 12px;
+  font-size: 0.92rem;
+  box-shadow: 0 6px 16px rgba(230, 126, 34, 0.25);
+}
+
+.hp-trap {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ============================================================================
+   PMRR — SUBMENU FLUTUANTE ACOPLADO AO BOTÃO + CARD DE SETORES E TEMÁTICOS
+   ============================================================================ */
+.pmrr-floating-submenu {
+  position: fixed;
+  bottom: calc(var(--nav-height) + 18px + env(safe-area-inset-bottom, 0px));
+  left: 62%;
+  transform: translateX(-50%);
+  z-index: 950;
+  min-width: 224px;
+  padding: 10px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(230, 126, 34, 0.38);
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.22);
+  animation: pmrrPopUp 0.2s var(--ease-fluid) both;
+}
+
+@keyframes pmrrPopUp {
+  0% { opacity: 0; transform: translateX(-50%) translateY(10px) scale(0.94); }
+  100% { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+}
+
+.pmrr-submenu-kicker {
+  font-size: 0.68rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #64748b;
+  margin-bottom: 7px;
+  text-align: center;
+}
+
+.pmrr-submenu-buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.pmrr-mun-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 13px;
+  border: 1.5px solid #e2e8f0;
+  background: #f8fafc;
+  color: #0f172a;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.12s var(--ease-fluid);
+}
+
+.pmrr-mun-btn:hover,
+.pmrr-mun-btn.active {
+  border-color: #e67e22;
+  background: #fff7ed;
+}
+
+.pmrr-mun-btn:active {
+  transform: scale(0.96);
+}
+
+.pmrr-mun-btn strong {
+  display: block;
+  font-size: 0.84rem;
+  line-height: 1.15;
+}
+
+.pmrr-mun-btn small {
+  display: block;
+  font-size: 0.67rem;
+  color: #64748b;
+}
+
+.pmrr-mun-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #e67e22;
+  flex-shrink: 0;
+}
+
+.pmrr-mun-dot-blue {
+  background: #2563eb;
+}
+
+.pmrr-panel-card {
+  width: min(272px, calc(100vw - 88px));
+  border-color: rgba(230, 126, 34, 0.45);
+}
+
+.pmrr-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+.pmrr-summary-pill {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #0f172a;
+  background: #f1f5f9;
+  border-radius: 8px;
+  padding: 5px 8px;
+}
+
+.pmrr-proc-row,
+.pmrr-risk-row {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.pmrr-proc-btn,
+.pmrr-risk-pill {
+  flex: 1;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  border-radius: 8px;
+  padding: 4px 6px;
+  font-size: 0.69rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.pmrr-proc-btn.active,
+.pmrr-risk-pill.active {
+  background: #fff7ed;
+  border-color: #e67e22;
+  color: #c2410c;
+}
+
+.pmrr-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.pmrr-check-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.71rem;
+  font-weight: 600;
+  color: #334155;
+  cursor: pointer;
+}
+
+.pmrr-check-row input {
+  accent-color: #e67e22;
+  margin: 0;
+}
+
+.pmrr-thematic-box {
+  border-top: 1px solid #e2e8f0;
+  padding-top: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pmrr-opacity-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.69rem;
+  color: #64748b;
+  font-weight: 600;
+}
+
+.pmrr-opacity-row input[type="range"] {
+  flex: 1;
+  accent-color: #e67e22;
+}
+
+.pmrr-thematic-legend {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  padding: 7px 8px;
+}
+
+.pmrr-thematic-leg-title {
+  font-size: 0.71rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.pmrr-thematic-leg-desc {
+  font-size: 0.66rem;
+  color: #64748b;
+  margin: 2px 0 5px;
+  line-height: 1.3;
+}
+
+.pmrr-leg-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pmrr-leg-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.67rem;
+  color: #334155;
+  font-weight: 600;
+}
+
+.pmrr-leg-swatch {
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  border: 1px solid rgba(15, 23, 42, 0.15);
+}
+
+.pmrr-leg-more {
+  color: #64748b !important;
+  font-style: italic;
+}
+
+.pmrr-exit-btn {
+  border: none;
+  border-radius: 10px;
+  background: #e67e22;
+  color: #ffffff;
+  font-size: 0.75rem;
+  font-weight: 800;
+  padding: 7px 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(230, 126, 34, 0.3);
+}
+
+.pmrr-exit-btn:hover {
+  background: #d35400;
+}
+
+.pmrr-popup-kpis {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 6px 0;
+  padding: 5px 8px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  border-radius: 8px;
+  font-size: 0.76rem;
+  color: #9a3412;
 }
