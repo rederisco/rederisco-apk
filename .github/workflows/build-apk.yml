@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 env:
-  APP_VERSION: "7.0.0"
+  APP_VERSION: "8.0.0"
 
 permissions:
   contents: read
@@ -58,7 +58,7 @@ jobs:
         run: |
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
-          export ANDROID_VERSION_CODE=$((700 + GITHUB_RUN_NUMBER))
+          export ANDROID_VERSION_CODE=$((800 + GITHUB_RUN_NUMBER))
           export ANDROID_VERSION_NAME="${APP_VERSION}"
           APK_NAME="rederisco-${APP_VERSION}.apk"
 
@@ -122,6 +122,16 @@ jobs:
             gh release create "$TAG" "$APK_FILE" \
               -R "${{ github.repository }}" \
               --latest \
-              --title "RedeRisco ${TAG} (${APK_FILE##*/} — Controle Remoto, Atlas Raster e Boletim Técnico)" \
-              --notes "RedeRisco ${TAG} — APK versionado (${APK_FILE##*/}) assinado com chave release persistente (SHA-1 2561EE3E... validada por apksigner), controle remoto Ativar/Desativar adição pública de pontos pelo Dashboard, Atlas Interativo com suporte a GeoTIFF/Raster classificado e Boletim Técnico-Territorial com gráficos SVG, síntese analítica e cruzamento de clima. AVISO ÚNICO: se você ainda tem v1-v5 instalada (debug), desinstale-a uma única vez antes de instalar a v7.0.0; quem já tem a v6.0.0 atualiza diretamente por cima sem conflito! Web/PWA: https://rederisco.github.io/rederisco-apk/"
+              --title "RedeRisco ${TAG} (${APK_FILE##*/} — PMRR Jaboatão & Olinda, Card WhatsApp, Áudio Acessível e Contato)" \
+              --notes "### Novidades da Versão ${TAG} (${APK_FILE##*/})
+
+- **Módulo PMRR na barra inferior (Jaboatão e Olinda):** submenu flutuante direto do botão com 394 setores de risco oficiais de Jaboatão dos Guararapes e 241 setores de Olinda, ficha técnica completa por setor, filtros por processo (Deslizamento / Inundação) e grau (R4 / R3 / R2), além de 8 mapas temáticos físicos e sociais por município (Declividade EMBRAPA, Uso do Solo MapBiomas, Altimetria ASTER, Geomorfologia, Pedologia/Solos, Geologia/Litologia, IVS 2010 e IVS 2000).
+- **Gerador de Card para WhatsApp:** botão no detalhe de cada pino que monta imagem PNG pronta (foto do local, miniatura do mapa, data, status do ciclo e marca RedeRisco) para compartilhar em grupos ou enviar à prefeitura.
+- **Acessibilidade em Áudio no Resumo da Comunidade:** leitura falada em português (com velocidade Lento/Normal, Pausar e Parar) para facilitar o acesso de idosos.
+- **Contato Direto na Aba Sobre + Anti-Spam:** e-mail oficial rederisco@gmail.com ao lado do Instagram e formulário de sugestão/contato integrado à nova aba Contato do Dashboard Privado.
+- **Pop-up Inicial Configurável pelo Dashboard:** suporte a tela de boas-vindas padrão ou anúncios/eventos/prêmios personalizados com banner e link.
+- **Rodapé Institucional v8.0.0:** versão do app e direitos autorais reservados ao Laboratório de Geomorfologia e Geotecnologias da UFPE (GEOTEC/UFPE).
+- **Assinatura Release Persistente:** APK assinado com o certificado oficial (SHA-1 2561EE3E... validada por apksigner) — atualiza diretamente por cima da v6.0.0 e v7.0.0!
+
+🌐 Web / PWA: https://rederisco.github.io/rederisco-apk/"
           fi

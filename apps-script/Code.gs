@@ -1,9 +1,9 @@
 // ============================================================================
-// REDERISCO — GOOGLE APPS SCRIPT BACKEND | VERSÃO: v7.1.0 (30/12/2026)
-// Novidades v7.1.0: Pop-up Inicial Configurável (boas-vindas padrão ou anúncio/evento),
+// REDERISCO — GOOGLE APPS SCRIPT BACKEND | VERSÃO: v8.0.0 (30/12/2026)
+// Novidades v8.0.0: Pop-up Inicial Configurável (boas-vindas padrão ou anúncio/evento),
 // Formulário de Contato/Sugestão com filtro anti-spam (aba Contatos) e controle da aba PMRR.
 // ============================================================================
-const SCRIPT_VERSION = "7.1.0";
+const SCRIPT_VERSION = "8.0.0";
 
 const SHEET_NAME = "Ocorrencias";
 const CONFIRMATIONS_SHEET_NAME = "Confirmacoes";

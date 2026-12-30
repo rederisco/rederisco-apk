@@ -4371,3 +4371,67 @@ body.hide-confirm-bar .popup-confirm-bar {
   font-size: 0.76rem;
   color: #9a3412;
 }
+
+/* Rodapé de Versão e Direitos Autorais (Aba Sobre — v8.0.0) */
+.about-footer-legal {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.about-version-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 13px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.about-copyright-box {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #f8fafc 0%, #fff7ed 100%);
+  border: 1px solid rgba(230, 126, 34, 0.25);
+  text-align: left;
+}
+
+.about-copyright-emblem {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: rgba(230, 126, 34, 0.14);
+  color: #c2410c;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.about-copyright-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.77rem;
+  line-height: 1.4;
+  color: #475569;
+}
+
+.about-copyright-text > strong {
+  color: #0f172a;
+  font-size: 0.8rem;
+}
