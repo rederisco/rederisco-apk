@@ -25,6 +25,7 @@ const DEVICE_TYPE_STORAGE_KEY = "rederisco_device_type";
 const CONFIRMATIONS_STORAGE_KEY = "rederisco_confirmacoes";
 const OFFLINE_QUEUE_STORAGE_KEY = "rederisco_offline_queue";
 const PWA_DISMISSED_SESSION_KEY = "rederisco_pwa_dismissed";
+const PUBLIC_SUBMISSIONS_CACHE_KEY = "rederisco_public_submissions_enabled";
 const WEATHER_CACHE_TTL_MS = 15 * 60 * 1000;
 const ALLOWED_PHOTO_MIMES = ["image/jpeg", "image/png", "image/webp"];
 const ALLOWED_PHOTO_HOSTS = ["drive.google.com", "lh3.googleusercontent.com"];
@@ -127,6 +128,7 @@ let deferredPwaPrompt = null;
 
 // Estado do Modo Posicionar Pino
 let isPinModeActive = false;
+let publicSubmissionsEnabled = true;
 let draftPinMarker = null;
 let selectedPinCoords = null;
 
@@ -135,6 +137,10 @@ let selectedPinCoords = null;
 // ============================================================================
 document.addEventListener("DOMContentLoaded", () => {
   deviceIdentity = getOrCreateDeviceIdentity();
+  try {
+    const cachedSub = localStorage.getItem(PUBLIC_SUBMISSIONS_CACHE_KEY);
+    if (cachedSub === "false") publicSubmissionsEnabled = false;
+  } catch (_) {}
   initPwaSupport();
   initWelcomeModal();
   initHubMenuOverlay();
@@ -150,6 +156,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initRegisterModal();
   initPopupConfirmationDelegation();
   initOfflineQueueSync();
+  applyPublicSubmissionsConfig(publicSubmissionsEnabled);
 
   // Ativa a comunidade inicial sem flyTo brusco na primeira carga
   activateCommunity(activeCommunityId, { silentToast: true, animateCamera: false });
@@ -1461,8 +1468,32 @@ function initPinPlacementMode() {
   });
 }
 
+function applyPublicSubmissionsConfig(enabled) {
+  publicSubmissionsEnabled = enabled !== false;
+  try {
+    localStorage.setItem(PUBLIC_SUBMISSIONS_CACHE_KEY, publicSubmissionsEnabled ? "true" : "false");
+  } catch (_) {}
+
+  const fabBtn = document.getElementById("btn-start-pin-mode");
+  const hubRegBtn = document.querySelector('[data-hub-action="new-point"]');
+
+  if (!publicSubmissionsEnabled) {
+    if (isPinModeActive) exitPinMode();
+    closeRegisterModal();
+    fabBtn?.classList.add("admin-disabled-hidden");
+    hubRegBtn?.classList.add("admin-disabled-hidden");
+  } else {
+    fabBtn?.classList.remove("admin-disabled-hidden");
+    hubRegBtn?.classList.remove("admin-disabled-hidden");
+  }
+}
+
 function enterPinMode() {
   if (!map) return;
+  if (!publicSubmissionsEnabled) {
+    showToast("A adição pública de pontos está temporariamente desativada pela coordenação.", true, 3000);
+    return;
+  }
   isPinModeActive = true;
 
   document.getElementById("layers-panel")?.classList.add("hidden");
@@ -1612,6 +1643,9 @@ async function fetchCloudSheetData(forceRefresh = false) {
     const list = Array.isArray(payload) ? payload : payload.data || payload.points || [];
     if (payload && payload.confirmacoes && typeof payload.confirmacoes === "object") {
       serverConfirmationCounts = Object.assign({}, serverConfirmationCounts, payload.confirmacoes);
+    }
+    if (payload && payload.config && typeof payload.config.public_submissions_enabled === "boolean") {
+      applyPublicSubmissionsConfig(payload.config.public_submissions_enabled);
     }
     if (payload && Array.isArray(payload.comunidades)) {
       registerDynamicCommunitiesFromCloud(payload.comunidades);

@@ -3837,6 +3837,7 @@ textarea:focus {
   }
 }
 
-.hidden {
+.hidden,
+.admin-disabled-hidden {
   display: none !important;
 }

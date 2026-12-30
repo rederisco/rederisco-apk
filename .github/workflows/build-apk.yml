@@ -58,24 +58,32 @@ jobs:
           export ANDROID_VERSION_CODE=$((600 + GITHUB_RUN_NUMBER))
           export ANDROID_VERSION_NAME="6.0.0"
 
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$PWD/app/rederisco-release.p12"
-            export ANDROID_KEYSTORE_PATH="$PWD/app/rederisco-release.p12"
-            DETECTED_ALIAS=$(keytool -list -keystore "$ANDROID_KEYSTORE_PATH" -storetype PKCS12 -storepass "$ANDROID_KEYSTORE_PASSWORD" | awk -F',' '/PrivateKeyEntry/{print $1; exit}' | xargs)
-            if [ -n "$DETECTED_ALIAS" ]; then
-              export ANDROID_KEY_ALIAS="$DETECTED_ALIAS"
-            fi
-            echo "Assinando APK Release (versionCode=$ANDROID_VERSION_CODE, alias=$ANDROID_KEY_ALIAS)"
-            ./gradlew assembleRelease
-            rm -f "$ANDROID_KEYSTORE_PATH"
-            mkdir -p "$PWD/dist"
-            cp app/build/outputs/apk/release/app-release.apk "$PWD/dist/rederisco.apk"
-          else
-            echo "Aviso: secrets de assinatura ausentes; compilando debug fallback."
-            ./gradlew assembleDebug
-            mkdir -p "$PWD/dist"
-            cp app/build/outputs/apk/debug/app-debug.apk "$PWD/dist/rederisco.apk"
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            echo "ERRO CRÍTICO: secrets de assinatura release ausentes. Abortando para não quebrar atualizações futuras."
+            exit 1
           fi
+
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$PWD/app/rederisco-release.p12"
+          export ANDROID_KEYSTORE_PATH="$PWD/app/rederisco-release.p12"
+          DETECTED_ALIAS=$(keytool -list -keystore "$ANDROID_KEYSTORE_PATH" -storetype PKCS12 -storepass "$ANDROID_KEYSTORE_PASSWORD" | awk -F',' '/PrivateKeyEntry/{print $1; exit}' | xargs)
+          if [ -n "$DETECTED_ALIAS" ]; then
+            export ANDROID_KEY_ALIAS="$DETECTED_ALIAS"
+          fi
+          echo "Assinando APK Release (versionCode=$ANDROID_VERSION_CODE, alias=$ANDROID_KEY_ALIAS)"
+          ./gradlew assembleRelease
+          rm -f "$ANDROID_KEYSTORE_PATH"
+          mkdir -p "$PWD/dist"
+          cp app/build/outputs/apk/release/app-release.apk "$PWD/dist/rederisco.apk"
+
+          # Gate criptográfico obrigatório: garante certificado oficial persistente antes de publicar
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          echo "Validando assinatura com: $APKSIGNER"
+          VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$PWD/dist/rederisco.apk")
+          echo "$VERIFY_OUT"
+          echo "$VERIFY_OUT" | grep -qi "2561ee3e3d2ef65586c0fb520d16fc0202e1d879" || {
+            echo "ERRO CRÍTICO: Certificado do APK não corresponde à chave oficial persistente!"
+            exit 1
+          }
 
       - name: Disponibilizar rederisco.apk como artifact
         uses: actions/upload-artifact@v4

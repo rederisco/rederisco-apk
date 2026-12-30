@@ -1,9 +1,9 @@
 // ============================================================================
-// REDERISCO — GOOGLE APPS SCRIPT BACKEND | VERSÃO: v6.2.0 (29/12/2026)
-// Novidades v6.2.0: Suporte a camadas RASTER (GeoTIFF classificado / PNG)
-// com armazenamento no Google Drive e metadados de legenda/classificação no Atlas.
+// REDERISCO — GOOGLE APPS SCRIPT BACKEND | VERSÃO: v6.3.0 (29/12/2026)
+// Novidades v6.3.0: Controle remoto Ativar/Desativar adição pública de pontos
+// pelo Dashboard Privado (oculta o botão + no app e bloqueia envios públicos).
 // ============================================================================
-const SCRIPT_VERSION = "6.2.0";
+const SCRIPT_VERSION = "6.3.0";
 
 const SHEET_NAME = "Ocorrencias";
 const CONFIRMATIONS_SHEET_NAME = "Confirmacoes";
@@ -272,11 +272,13 @@ function doGet() {
     const confirmCounts = getConfirmationCountsMap_();
     const comunidadesAtivas = listCommunitiesSafe_(true);
     const atlasLayersAtivas = listAtlasLayersSafe_(true);
+    const appConfig = getPublicAppConfig_();
 
     if (values.length <= 1) {
       return jsonResponse_({
         status: "ok",
         version: SCRIPT_VERSION,
+        config: appConfig,
         data: [],
         confirmacoes: confirmCounts,
         comunidades: comunidadesAtivas,
@@ -311,6 +313,7 @@ function doGet() {
     return jsonResponse_({
       status: "ok",
       version: SCRIPT_VERSION,
+      config: appConfig,
       data: points,
       confirmacoes: confirmCounts,
       comunidades: comunidadesAtivas,
@@ -399,7 +402,8 @@ function doPost(e) {
       data.action === "admin_create_point" ||
       data.action === "admin_save_atlas_layer" ||
       data.action === "admin_toggle_atlas_layer" ||
-      data.action === "admin_delete_atlas_layer"
+      data.action === "admin_delete_atlas_layer" ||
+      data.action === "admin_set_config"
     ) {
       verifyAdminTokenOrThrow_(data.admin_token);
       if (data.action === "admin_auth") {
@@ -445,6 +449,9 @@ function doPost(e) {
       if (data.action === "admin_delete_atlas_layer") {
         return handleAdminDeleteAtlasLayer_(data);
       }
+      if (data.action === "admin_set_config") {
+        return handleAdminSetConfig_(data);
+      }
     }
 
     // Ação de Validação Comunitária ("Eu confirmo")
@@ -452,6 +459,11 @@ function doPost(e) {
       enforceRateLimit_("confirmar", deviceId);
       lock.waitLock(10000);
       return handleCommunityConfirmation_(data, deviceId, deviceType);
+    }
+
+    // Bloqueio administrativo de novos envios públicos quando desativado no Dashboard
+    if (!getPublicAppConfig_().public_submissions_enabled) {
+      throw new Error("VALIDATION: A adição pública de pontos está temporariamente desativada pela coordenação.");
     }
 
     enforceRateLimit_("registrar", deviceId);
@@ -1148,6 +1160,7 @@ function handleAdminList_() {
   return jsonResponse_({
     status: "ok",
     version: SCRIPT_VERSION,
+    config: getPublicAppConfig_(),
     data: points,
     confirmacoes: confirmCounts,
     audit_log: auditRows,
@@ -2223,4 +2236,37 @@ function handleAdminDeleteAtlasLayer_(data) {
     }
   }
   throw new Error("VALIDATION: Camada do Atlas não encontrada.");
+}
+
+
+// ============================================================================
+// CONFIGURAÇÕES GLOBAIS DO APP PÚBLICO (ATIVAR/DESATIVAR ADIÇÃO DE PONTOS) — v6.3.0
+// ============================================================================
+function getPublicAppConfig_() {
+  try {
+    const prop = PropertiesService.getScriptProperties().getProperty("PUBLIC_SUBMISSIONS_ENABLED");
+    const enabled = prop === null || prop === undefined || String(prop).trim().toLowerCase() !== "false";
+    return {
+      public_submissions_enabled: enabled
+    };
+  } catch (_) {
+    return { public_submissions_enabled: true };
+  }
+}
+
+function handleAdminSetConfig_(data) {
+  const prev = getPublicAppConfig_().public_submissions_enabled;
+  const next = Boolean(data.public_submissions_enabled);
+  PropertiesService.getScriptProperties().setProperty("PUBLIC_SUBMISSIONS_ENABLED", next ? "true" : "false");
+  appendAuditLog_(
+    "CONFIG_COLETA_PUBLICA",
+    "APP_GLOBAL",
+    prev ? "ATIVADA" : "DESATIVADA",
+    next ? "ATIVADA" : "DESATIVADA",
+    next ? "Botão + liberado para o público nas comunidades" : "Botão + ocultado para o público (somente visualização)"
+  );
+  return jsonResponse_({
+    status: "ok",
+    config: { public_submissions_enabled: next }
+  });
 }
