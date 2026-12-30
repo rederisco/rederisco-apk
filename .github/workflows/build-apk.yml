@@ -97,7 +97,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    name: Publicar APK na Release v${{ env.APP_VERSION }}
+    name: Publicar APK Versionado na Release
     needs: build-apk
     runs-on: ubuntu-latest
     permissions:
