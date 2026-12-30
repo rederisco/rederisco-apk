@@ -119,19 +119,22 @@ jobs:
           if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK_FILE" -R "${{ github.repository }}" --clobber
           else
+            printf '%s\n' \
+              "### Novidades da Versão ${TAG} (${APK_FILE##*/})" \
+              "" \
+              "- **Módulo PMRR na barra inferior (Jaboatão e Olinda):** submenu flutuante direto do botão com 394 setores de risco oficiais de Jaboatão dos Guararapes e 241 setores de Olinda, ficha técnica completa por setor, filtros por processo (Deslizamento / Inundação) e grau (R4 / R3 / R2), além de 8 mapas temáticos físicos e sociais por município (Declividade EMBRAPA, Uso do Solo MapBiomas, Altimetria ASTER, Geomorfologia, Pedologia/Solos, Geologia/Litologia, IVS 2010 e IVS 2000)." \
+              "- **Gerador de Card para WhatsApp:** botão no detalhe de cada pino que monta imagem PNG pronta (foto do local, miniatura do mapa, data, status do ciclo e marca RedeRisco) para compartilhar em grupos ou enviar à prefeitura." \
+              "- **Acessibilidade em Áudio no Resumo da Comunidade:** leitura falada em português (velocidade Lento/Normal, Pausar e Parar) para facilitar o acesso de idosos." \
+              "- **Contato Direto na Aba Sobre + Anti-Spam:** e-mail oficial rederisco@gmail.com ao lado do Instagram e formulário obrigatório integrado à nova aba Contato do Dashboard Privado." \
+              "- **Pop-up Inicial Configurável pelo Dashboard:** tela de boas-vindas padrão ou anúncios/eventos/prêmios personalizados com banner e link." \
+              "- **Rodapé Institucional v8.0.0:** versão do app e direitos autorais reservados ao Laboratório de Geomorfologia e Geotecnologias da UFPE (GEOTEC/UFPE)." \
+              "- **Assinatura Release Persistente:** APK assinado com o certificado oficial (SHA-1 2561EE3E... validada por apksigner) — atualiza diretamente por cima da v6.0.0 e v7.0.0!" \
+              "" \
+              "Web / PWA: https://rederisco.github.io/rederisco-apk/" \
+              > release-notes.md
             gh release create "$TAG" "$APK_FILE" \
               -R "${{ github.repository }}" \
               --latest \
-              --title "RedeRisco ${TAG} (${APK_FILE##*/} — PMRR Jaboatão & Olinda, Card WhatsApp, Áudio Acessível e Contato)" \
-              --notes "### Novidades da Versão ${TAG} (${APK_FILE##*/})
-
-- **Módulo PMRR na barra inferior (Jaboatão e Olinda):** submenu flutuante direto do botão com 394 setores de risco oficiais de Jaboatão dos Guararapes e 241 setores de Olinda, ficha técnica completa por setor, filtros por processo (Deslizamento / Inundação) e grau (R4 / R3 / R2), além de 8 mapas temáticos físicos e sociais por município (Declividade EMBRAPA, Uso do Solo MapBiomas, Altimetria ASTER, Geomorfologia, Pedologia/Solos, Geologia/Litologia, IVS 2010 e IVS 2000).
-- **Gerador de Card para WhatsApp:** botão no detalhe de cada pino que monta imagem PNG pronta (foto do local, miniatura do mapa, data, status do ciclo e marca RedeRisco) para compartilhar em grupos ou enviar à prefeitura.
-- **Acessibilidade em Áudio no Resumo da Comunidade:** leitura falada em português (com velocidade Lento/Normal, Pausar e Parar) para facilitar o acesso de idosos.
-- **Contato Direto na Aba Sobre + Anti-Spam:** e-mail oficial rederisco@gmail.com ao lado do Instagram e formulário de sugestão/contato integrado à nova aba Contato do Dashboard Privado.
-- **Pop-up Inicial Configurável pelo Dashboard:** suporte a tela de boas-vindas padrão ou anúncios/eventos/prêmios personalizados com banner e link.
-- **Rodapé Institucional v8.0.0:** versão do app e direitos autorais reservados ao Laboratório de Geomorfologia e Geotecnologias da UFPE (GEOTEC/UFPE).
-- **Assinatura Release Persistente:** APK assinado com o certificado oficial (SHA-1 2561EE3E... validada por apksigner) — atualiza diretamente por cima da v6.0.0 e v7.0.0!
-
-🌐 Web / PWA: https://rederisco.github.io/rederisco-apk/"
+              --title "RedeRisco ${TAG} (${APK_FILE##*/} — PMRR Jaboatão & Olinda, Card WhatsApp, Áudio e Contato)" \
+              --notes-file release-notes.md
           fi
