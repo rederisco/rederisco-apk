@@ -94,6 +94,7 @@ jobs:
         with:
           name: rederisco-${{ env.APP_VERSION }}.apk
           path: android/dist/rederisco-${{ env.APP_VERSION }}.apk
+          retention-days: 3
           if-no-files-found: error
 
   publish-release:

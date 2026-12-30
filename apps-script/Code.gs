@@ -1,9 +1,9 @@
 // ============================================================================
-// REDERISCO — GOOGLE APPS SCRIPT BACKEND | VERSÃO: v6.4.0 (29/12/2026)
-// Novidades v6.4.0: Controle remoto granular por Comunidade/Projeto e por Aba
-// (além da chave mestra global de adição pública de pontos) via Dashboard Admin.
+// REDERISCO — GOOGLE APPS SCRIPT BACKEND | VERSÃO: v6.4.1 (29/12/2026)
+// Novidades v6.4.1: LockService + flush garantido no AuditLog de pesquisadores
+// (researcher_auth e researcher_log), além de Controles do App por comunidade/aba.
 // ============================================================================
-const SCRIPT_VERSION = "6.4.0";
+const SCRIPT_VERSION = "6.4.1";
 
 const SHEET_NAME = "Ocorrencias";
 const CONFIRMATIONS_SHEET_NAME = "Confirmacoes";
@@ -358,14 +358,16 @@ function doPost(e) {
     // Ações da Área do Pesquisador (aceita ADMIN_TOKEN ou login+senha da aba Pesquisadores)
     if (data.action === "researcher_auth" || data.action === "researcher_log") {
       const profile = verifyResearcherOrAdminToken_(data.token || data.admin_token, data.login || "");
+      lock.waitLock(10000);
       if (data.action === "researcher_auth") {
         appendAuditLog_(
           "ACESSO_PESQUISADOR",
           profile.nome,
           profile.cargo,
-          "Área do Pesquisador",
-          profile.login ? "Login: " + profile.login : "Acesso via ADMIN_TOKEN"
+          "Login na Área do Pesquisador",
+          profile.login ? "Login: @" + profile.login : "Acesso via ADMIN_TOKEN"
         );
+        SpreadsheetApp.flush();
         return jsonResponse_({
           status: "ok",
           authenticated: true,
@@ -381,8 +383,9 @@ function doPost(e) {
           profile.nome,
           sanitizeSheetCell_(data.camada || "", 80),
           sanitizeSheetCell_(data.detalhe || "", 120),
-          profile.cargo
+          (profile.login ? "@" + profile.login + " • " : "") + profile.cargo
         );
+        SpreadsheetApp.flush();
         return jsonResponse_({ status: "ok", logged: true });
       }
     }
@@ -407,6 +410,9 @@ function doPost(e) {
     ) {
       verifyAdminTokenOrThrow_(data.admin_token);
       if (data.action === "admin_auth") {
+        lock.waitLock(10000);
+        appendAuditLog_("ACESSO_ADMIN", "Coordenação", "Dashboard Privado", "Autenticado", "Login via ADMIN_TOKEN");
+        SpreadsheetApp.flush();
         return jsonResponse_({ status: "ok", authenticated: true, version: SCRIPT_VERSION });
       }
       lock.waitLock(15000);
